@@ -158,6 +158,7 @@ public:
         com.sc_ic.ic_wcl_scan_away_time_ms = milliseconds;
         return kIOReturnSuccess;
     }
+    IOReturn applyMacAddress() override;
 #endif
     
     static bool intrFilter(OSObject *object, IOFilterInterruptEventSource *src);

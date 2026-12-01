@@ -48,6 +48,9 @@ public:
     virtual struct ieee80211com *get80211Controller() = 0;
 #ifdef AIRPORT_WCL
     virtual IOReturn setScanHomeAwayTime(uint32_t) { return kIOReturnUnsupported; }
+    // Applies the station MAC address already set on the interface (ac_enaddr) without restarting the firmware,
+    // as Apple's Broadcom driver does (#130). kIOReturnUnsupported: the caller restarts the firmware instead.
+    virtual IOReturn applyMacAddress() { return kIOReturnUnsupported; }
 #endif
     
     virtual ItlDriverInfo *getDriverInfo() = 0;

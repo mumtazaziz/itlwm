@@ -7188,6 +7188,37 @@ iwx_tx(struct iwx_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac)
     return 0;
 }
 
+#ifdef AIRPORT_WCL
+// HAL: the station MAC address the interface now has (ac_enaddr, set by AirportItlwm::setHardwareAddress), applied
+// without restarting the firmware, as Apple's Broadcom driver applies its private scan addresses (#130). Only while
+// no station is set up (no MAC context, state INIT or SCAN): the firmware then holds our address only in the probe
+// request of each scan (built from ic_myaddr when the scan starts) and, without the reduced scan config, in the scan
+// config, sent again here. A join adds the MAC context with ic_myaddr. Anything else: kIOReturnUnsupported, and the
+// caller restarts the firmware as before.
+IOReturn ItlIwx::
+applyMacAddress()
+{
+    struct iwx_softc *sc = &com;
+    struct ieee80211com *ic = &sc->sc_ic;
+    struct _ifnet *ifp = IC2IFP(ic);
+    if (!(ifp->if_flags & IFF_RUNNING) || ic->ic_state > IEEE80211_S_SCAN ||
+        (sc->sc_flags & (IWX_FLAG_MAC_ACTIVE | IWX_FLAG_STA_ACTIVE | IWX_FLAG_HW_ERR | IWX_FLAG_SHUTDOWN)))
+        return kIOReturnUnsupported;
+    const bool legacyConfig = !isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_REDUCED_SCAN_CONFIG);
+    // The scan config isn't replaced under a running scan.
+    if (legacyConfig && (sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN)))
+        return kIOReturnUnsupported;
+    uint8_t previous[ETHER_ADDR_LEN];
+    IEEE80211_ADDR_COPY(previous, ic->ic_myaddr);
+    IEEE80211_ADDR_COPY(ic->ic_myaddr, ((struct arpcom *)ifp)->ac_enaddr);
+    if (legacyConfig && iwx_config_legacy_umac_scan(sc) != 0) {
+        IEEE80211_ADDR_COPY(ic->ic_myaddr, previous);
+        return kIOReturnUnsupported;
+    }
+    return kIOReturnSuccess;
+}
+#endif
+
 int ItlIwx::
 iwx_flush_sta_tids(struct iwx_softc *sc, int sta_id, uint16_t tids)
 {
