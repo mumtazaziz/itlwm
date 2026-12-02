@@ -46,6 +46,9 @@ public:
     virtual IOReturn disable(IONetworkInterface *interface) = 0;
     
     virtual struct ieee80211com *get80211Controller() = 0;
+    // When connected, tells the network the Mac is leaving (a deauthentication) before the firmware stops or the
+    // system shuts down, as Linux and Apple's driver do (#130). Nothing when not connected.
+    virtual void leaveNetwork() {}
 #ifdef AIRPORT_WCL
     virtual IOReturn setScanHomeAwayTime(uint32_t) { return kIOReturnUnsupported; }
     // Applies the station MAC address already set on the interface (ac_enaddr) without restarting the firmware,

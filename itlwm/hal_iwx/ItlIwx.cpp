@@ -7219,6 +7219,73 @@ applyMacAddress()
 }
 #endif
 
+// #130: the driver used to stop the firmware without telling the network, so the router kept the old connection.
+// With protected management frames on, it then answered the next association from the same address with status 30
+// ("try again later") for a few seconds after every reboot. Linux (on interface down) and Apple's driver
+// disconnect first. A deauthentication goes out while connected, and the firmware gets up to 100 ms to send it.
+static uint32_t itlLeaveSent, itlLeaveProtected, itlLeaveDrained, itlLeaveTimedOut;
+static int itlLeaveWait;
+
+void ItlIwx::
+leaveNetwork()
+{
+    if (!getMainWorkLoop()->inGate()) {
+        getMainCommandGate()->runAction(
+            [](OSObject *target, void *, void *, void *, void *) -> IOReturn {
+                static_cast<ItlIwx *>(target)->leaveNetwork();
+                return kIOReturnSuccess;
+            }, this);
+        return;
+    }
+    iwx_leave_bss(&com);
+}
+
+void ItlIwx::
+iwx_leave_bss(struct iwx_softc *sc)
+{
+    struct ieee80211com *ic = &sc->sc_ic;
+    struct ieee80211_node *ni = ic->ic_bss;
+    struct _ifnet *ifp = IC2IFP(ic);
+    const int qid = sc->first_data_qid;
+    if (ic->ic_opmode != IEEE80211_M_STA || ic->ic_state != IEEE80211_S_RUN || !ni || !ni->ni_port_valid ||
+        !(ifp->if_flags & IFF_RUNNING) || !(sc->sc_flags & IWX_FLAG_STA_ACTIVE) ||
+        (sc->sc_flags & (IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL | IWX_FLAG_SHUTDOWN)) || qid < 0 ||
+        qid >= int(nitems(sc->txq)))
+        return;
+    // macOS runs the handshake, so net80211 never turns on protection for the management frames it sends (its own
+    // supplicant does once the keys are in). With protected management frames negotiated the router drops an
+    // unprotected deauthentication, so this one is protected with the pairwise key, as a real Mac's is.
+    const uint32_t saved = ni->ni_flags;
+    const bool protect = (ni->ni_flags & IEEE80211_NODE_MFP) &&
+        (ni->ni_flags & IEEE80211_NODE_TXRXPROT) == IEEE80211_NODE_TXRXPROT &&
+        ni->ni_pairwise_key.k_cipher == IEEE80211_CIPHER_CCMP;
+    if (protect)
+        ni->ni_flags |= IEEE80211_NODE_TXMGMTPROT;
+    IEEE80211_SEND_MGMT(ic, ni, IEEE80211_FC0_SUBTYPE_DEAUTH, IEEE80211_REASON_AUTH_LEAVE);
+    ni->ni_flags = (ni->ni_flags & ~IEEE80211_NODE_TXMGMTPROT) | (saved & IEEE80211_NODE_TXMGMTPROT);
+    ++itlLeaveSent;
+    if (protect)
+        ++itlLeaveProtected;
+    // TX completions run while the gate is released.
+    const int generation = sc->sc_generation;
+    uint64_t limit = 0;
+    clock_interval_to_deadline(100, kMillisecondScale, &limit);
+    bool drained = !sc->txq[qid].queued;
+    while (!drained && generation == sc->sc_generation) {
+        AbsoluteTime step;
+        clock_interval_to_deadline(5, kMillisecondScale, reinterpret_cast<uint64_t *>(&step));
+        if (*reinterpret_cast<const uint64_t *>(&step) > limit)
+            break;
+        (void)getMainCommandGate()->commandSleep(&itlLeaveWait, step, THREAD_UNINT);
+        drained = !sc->txq[qid].queued;
+    }
+    ++(drained ? itlLeaveDrained : itlLeaveTimedOut);
+    char text[96];
+    snprintf(text, sizeof(text), "deauth sent %u (protected %u); sent in time %u, timed out %u", itlLeaveSent,
+             itlLeaveProtected, itlLeaveDrained, itlLeaveTimedOut);
+    IORegistryEntry::getRegistryRoot()->setProperty("ItlwmLeaveNetwork", text);
+}
+
 int ItlIwx::
 iwx_flush_sta_tids(struct iwx_softc *sc, int sta_id, uint16_t tids)
 {
@@ -10982,6 +11049,8 @@ iwx_stop(struct _ifnet *ifp)
     }
 
     struct iwx_softc *sc = (struct iwx_softc *)ifp->if_softc;
+    // Wi-Fi off, sleep, or a firmware restart while connected: tell the network first (#130).
+    iwx_leave_bss(sc);
     struct ieee80211com *ic = &sc->sc_ic;
     struct iwx_node *in = (struct iwx_node *)ic->ic_bss;
     int i, s = splnet();
