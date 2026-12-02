@@ -7231,8 +7231,9 @@ leaveNetwork()
 {
     if (!getMainWorkLoop()->inGate()) {
         getMainCommandGate()->runAction(
-            [](OSObject *target, void *, void *, void *, void *) -> IOReturn {
-                static_cast<ItlIwx *>(target)->leaveNetwork();
+            // The gate belongs to the controller, so the HAL comes in arg0 (the first argument is the controller).
+            [](OSObject *, void *arg0, void *, void *, void *) -> IOReturn {
+                static_cast<ItlIwx *>(arg0)->leaveNetwork();
                 return kIOReturnSuccess;
             }, this);
         return;
