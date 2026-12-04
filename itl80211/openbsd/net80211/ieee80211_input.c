@@ -1815,7 +1815,13 @@ ieee80211_recv_probe_resp(struct ieee80211com *ic, mbuf_t m,
                 htcaps = frm;
                 break;
             case IEEE80211_ELEMID_HTOP:
+                /* OpenBSD b5c5cec: reject off-primary HT/VHT beacons below. */
+                if (frm[1] < 22) {
+                    ic->ic_stats.is_rx_elem_toosmall++;
+                    break;
+                }
                 htop = frm;
+                chan = frm[2];
                 break;
             case IEEE80211_ELEMID_TIM:
                 if (frm[1] > 3) {
