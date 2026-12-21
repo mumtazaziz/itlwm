@@ -4951,7 +4951,7 @@ iwx_load_firmware(struct iwx_softc *sc)
         return err;
     }
     
-    err = iwx_wait_notification(sc, &sc->sc_uc.uc_intr, 1, 1000);
+    err = iwx_wait_notification(sc, &sc->sc_uc.uc_intr, 1, 3000);
     if (err == ENXIO)
         return err;
     if (!err && !sc->sc_uc.uc_ok)
