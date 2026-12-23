@@ -3073,9 +3073,13 @@ ieee80211_recv_addba_req(struct ieee80211com *ic, mbuf_t m,
     u_int8_t token, tid;
     int err = 0;
     
-    /* Ignore if we are not ready to receive data frames. */
-    if (ic->ic_state != IEEE80211_S_RUN ||
-        ((ic->ic_flags & IEEE80211_F_RSNON) && !ni->ni_port_valid))
+    /*
+     * Ignore if we are not associated. A request that comes before the RSN
+     * port is valid is answered too, as Linux does: an AP whose early ADDBA
+     * went unanswered may never aggregate. Data frames other than EAPOL stay
+     * dropped until the port is valid.
+     */
+    if (ic->ic_state != IEEE80211_S_RUN)
         return;
     
     if (!(ni->ni_flags & IEEE80211_NODE_HT)) {

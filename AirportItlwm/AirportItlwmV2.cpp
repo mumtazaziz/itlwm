@@ -121,6 +121,10 @@ void AirportItlwm::watchdogAction(IOTimerEventSource *timer)
         return;
     struct _ifnet *ifp = &fHalService->get80211Controller()->ic_ac.ac_if;
     (*ifp->if_watchdog)(ifp);
+#ifdef AIRPORT_WCL
+    if (fNetIf)
+        static_cast<AirportItlwmSkywalkInterface *>(fNetIf)->postWCLSignal();
+#endif
 
     watchdogTimer->setTimeoutMS(kWatchDogTimerPeriod);
 }
