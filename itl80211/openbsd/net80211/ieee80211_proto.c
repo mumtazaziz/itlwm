@@ -740,7 +740,7 @@ ieee80211_ht40_chandef_usable(struct ieee80211com *ic,
 void
 ieee80211_vht_negotiate(struct ieee80211com *ic, struct ieee80211_node *ni)
 {
-    uint8_t ext_nss_bw_supp, supp_chwidth;
+    uint8_t ext_nss_bw_supp, supp_chwidth, own_chwidth;
     uint16_t cf0, cf1;
     int ccfs0, ccfs1, ccfs2;
     int ccf0, ccf1;
@@ -880,9 +880,21 @@ ieee80211_vht_negotiate(struct ieee80211com *ic, struct ieee80211_node *ni)
             return;
     }
 
+    /*
+     * The width above comes from the AP alone. Never use one that this card
+     * does not support: the firmware asserts on such a PHY context.
+     */
+    own_chwidth = u32_get_bits(ic->ic_vhtcaps,
+                       IEEE80211_VHTCAP_SUPP_CHAN_WIDTH_MASK);
+    if (ni->ni_chw == IEEE80211_CHAN_WIDTH_80P80 && own_chwidth != 2) {
+        /* The first segment is the 80MHz that holds the control channel. */
+        ni->ni_chw = IEEE80211_CHAN_WIDTH_80;
+        ni->ni_chan->ic_center_freq2 = 0;
+    }
     if (ni->ni_chw == IEEE80211_CHAN_WIDTH_160 &&
+        (own_chwidth == 0 ||
         !ieee80211_vht_chandef_usable(ic, ni->ni_chan,
-        ni->ni_chan->ic_center_freq1, 160)) {
+        ni->ni_chan->ic_center_freq1, 160))) {
         XYLog("%s unusable 160MHz center=%d ctrl=%d, trying 80MHz\n",
               __FUNCTION__, ni->ni_chan->ic_center_freq1, ni->ni_chan->ic_freq);
         /* Fall back to the 80MHz half that holds the control channel. */
