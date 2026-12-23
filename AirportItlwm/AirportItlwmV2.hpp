@@ -218,6 +218,7 @@ public:
     void setPowerStateOn(void);
     void unregistPM();
     bool initPCIPowerManagment(IOPCIDevice *provider);
+    bool failStart(IOService *provider, bool skywalkAttached = false);
 
     FUNC_IOCTL_GET(CARD_CAPABILITIES, apple80211_capability_data)
     FUNC_IOCTL(POWER, apple80211_power_data)

@@ -166,6 +166,23 @@ void ItlDmaArena::deallocate(ItlDmaBuffer &buffer)
     bzero(&buffer, sizeof(buffer));
 }
 
+// Gives one buffer up but keeps its pages until reclaim(), for memory a device may still use.
+void ItlDmaArena::retire(ItlDmaBuffer &buffer)
+{
+    if (!buffer.arena)
+        return;
+    IOSimpleLockLock(lock);
+    if (buffer.arena != this || buffer.block >= BlockCount || !buffer.pages ||
+        buffer.page + buffer.pages > PagesPerBlock ||
+        blocks[buffer.block].runs[buffer.page] != buffer.pages) {
+        IOSimpleLockUnlock(lock);
+        panic("AirportItlwm: invalid DMA pool retire");
+    }
+    blocks[buffer.block].runs[buffer.page] |= Retired;
+    IOSimpleLockUnlock(lock);
+    bzero(&buffer, sizeof(buffer));
+}
+
 void ItlDmaArena::deferRecycling()
 {
     IOSimpleLockLock(lock);

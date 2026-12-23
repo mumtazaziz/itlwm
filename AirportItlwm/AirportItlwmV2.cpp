@@ -277,6 +277,31 @@ initCCLogs()
     return driverLogPipe && driverDataPathPipe && driverSnapshotsPipe && driverFaultReporter;
 }
 
+// A start that fails after the HAL was attached: undo it in the order stop() uses.
+bool AirportItlwm::failStart(IOService *provider, bool skywalkAttached)
+{
+#ifdef AIRPORT_WCL
+    if (fNetIf)
+        static_cast<AirportItlwmSkywalkInterface *>(fNetIf)->stopWCL();
+#endif
+    super::stop(provider);
+    fHalService->detach(pciNub);
+    if (bsdInterface) {
+        ether_ifdetach(&fHalService->get80211Controller()->ic_ac.ac_if);
+        detachInterface(bsdInterface, true);
+        OSSafeReleaseNULL(bsdInterface);
+    }
+    if (fNetIf) {
+        if (skywalkAttached)
+            detachInterface(fNetIf, true);
+        else
+            fNetIf->detach(this);
+        OSSafeReleaseNULL(fNetIf);
+    }
+    releaseAll();
+    return false;
+}
+
 bool AirportItlwm::start(IOService *provider)
 {
 #if __IO80211_TARGET == __MAC_15_2
@@ -309,22 +334,24 @@ bool AirportItlwm::start(IOService *provider)
     if (pciNub->requestPowerDomainState(kIOPMPowerOn,
                                         (IOPowerConnection *) getParentEntry(gIOPowerPlane), IOPMLowestState) != IOPMNoErr) {
         super::stop(provider);
+        releaseAll();
         return false;
     }
     if (initPCIPowerManagment(pciNub) == false) {
-        super::stop(pciNub);
+        super::stop(provider);
+        releaseAll();
         return false;
     }
     if (_fWorkloop == NULL) {
         XYLog("No _fWorkloop!!\n");
-        super::stop(pciNub);
+        super::stop(provider);
         releaseAll();
         return false;
     }
     _fCommandGate = IOCommandGate::commandGate(this, (IOCommandGate::Action)AirportItlwm::tsleepHandler);
     if (_fCommandGate == 0) {
         XYLog("No command gate!!\n");
-        super::stop(pciNub);
+        super::stop(provider);
         releaseAll();
         return false;
     }
@@ -333,6 +360,7 @@ bool AirportItlwm::start(IOService *provider)
     if (!createMediumTables(&primaryMedium) ||
         !setCurrentMedium(primaryMedium) || !setSelectedMedium(primaryMedium)) {
         XYLog("setup medium fail\n");
+        super::stop(provider);
         releaseAll();
         return false;
     }
@@ -352,7 +380,7 @@ bool AirportItlwm::start(IOService *provider)
 
     if (!fHalService->attach(pciNub)) {
         XYLog("attach fail\n");
-        super::stop(pciNub);
+        super::stop(provider);
         releaseAll();
         return false;
     }
@@ -364,26 +392,18 @@ bool AirportItlwm::start(IOService *provider)
         fWatchdogWorkLoop->retain();
     if (fWatchdogWorkLoop == NULL) {
         XYLog("init watchdog workloop fail\n");
-        fHalService->detach(pciNub);
-        super::stop(pciNub);
-        releaseAll();
-        return false;
+        return failStart(provider);
     }
     watchdogTimer = IOTimerEventSource::timerEventSource(this, OSMemberFunctionCast(IOTimerEventSource::Action, this, &AirportItlwm::watchdogAction));
     if (!watchdogTimer) {
         XYLog("init watchdog fail\n");
-        fHalService->detach(pciNub);
-        super::stop(pciNub);
-        releaseAll();
-        return false;
+        return failStart(provider);
     }
     fWatchdogWorkLoop->addEventSource(watchdogTimer);
     scanSource = IOTimerEventSource::timerEventSource(this, &fakeScanDone);
 #ifdef AIRPORT_WCL
     if (!scanSource || _fWorkloop->addEventSource(scanSource) != kIOReturnSuccess) {
-        super::stop(provider);
-        releaseAll();
-        return false;
+        return failStart(provider);
     }
 #else
     _fWorkloop->addEventSource(scanSource);
@@ -397,9 +417,7 @@ bool AirportItlwm::start(IOService *provider)
     if (!fNetIf->init(this)) {
 #endif
         XYLog("Skywalk interface init fail\n");
-        super::stop(provider);
-        releaseAll();
-        return false;
+        return failStart(provider);
     }
     fNetIf->setInterfaceRole(1);
     fNetIf->setInterfaceId(1);
@@ -407,22 +425,16 @@ bool AirportItlwm::start(IOService *provider)
 #ifndef AIRPORT_WCL
     if (!initCCLogs()) {
         XYLog("CCLog init fail\n");
-        super::stop(provider);
-        releaseAll();
-        return false;
+        return failStart(provider);
     }
 #endif
     if (!fNetIf->attach(this)) {
         XYLog("attach to service fail\n");
-        super::stop(provider);
-        releaseAll();
-        return false;
+        return failStart(provider);
     }
     if (!attachInterface(fNetIf, this)) {
         XYLog("attach to interface fail\n");
-        super::stop(provider);
-        releaseAll();
-        return false;
+        return failStart(provider);
     }
     if (!IONetworkController::attachInterface((IONetworkInterface **)&bsdInterface,
 #ifdef AIRPORT_WCL
@@ -432,41 +444,31 @@ bool AirportItlwm::start(IOService *provider)
 #endif
                                              )) {
         XYLog("attach to IONetworkController interface fail\n");
-        super::stop(provider);
-        releaseAll();
-        return false;
+        return failStart(provider, true);
     }
     memset(&registInfo, 0, sizeof(registInfo));
     if (!fNetIf->initRegistrationInfo(&registInfo, 1, sizeof(registInfo))) {
         XYLog("initRegistrationInfo fail\n");
-        super::stop(provider);
-        releaseAll();
-        return false;
+        return failStart(provider, true);
     }
 #ifdef AIRPORT_WCL
     fNetIf->mExpansionData->fRegistrationInfo = (struct IOSkywalkNetworkInterface::RegistrationInfo *)IOMalloc(sizeof(struct IOSkywalkNetworkInterface::RegistrationInfo));
     fNetIf->mExpansionData2->fRegistrationInfo = (struct IOSkywalkEthernetInterface::RegistrationInfo *)IOMalloc(sizeof(struct IOSkywalkEthernetInterface::RegistrationInfo));
     if (!fNetIf->mExpansionData->fRegistrationInfo || !fNetIf->mExpansionData2->fRegistrationInfo) {
-        super::stop(provider);
-        releaseAll();
-        return false;
+        return failStart(provider, true);
     }
     memcpy(fNetIf->mExpansionData->fRegistrationInfo, &registInfo, sizeof(registInfo));
     memcpy(fNetIf->mExpansionData2->fRegistrationInfo, &registInfo, sizeof(registInfo));
     if (fNetIf->getInterfaceRole() == 1)
         fNetIf->deferBSDAttach(true);
     if (!fNetIf->start(this)) {
-        super::stop(provider);
-        releaseAll();
-        return false;
+        return failStart(provider, true);
     }
 
 #else
     if (!fNetIf->initRegistrationInfo(&registInfo, 1, sizeof(registInfo))) {
         XYLog("initRegistrationInfo fail\n");
-        super::stop(provider);
-        releaseAll();
-        return false;
+        return failStart(provider, true);
     }
     fNetIf->mExpansionData->fRegistrationInfo = (struct IOSkywalkNetworkInterface::RegistrationInfo *)IOMalloc(sizeof(struct IOSkywalkNetworkInterface::RegistrationInfo));
     fNetIf->mExpansionData2->fRegistrationInfo = (struct IOSkywalkEthernetInterface::RegistrationInfo *)IOMalloc(sizeof(struct IOSkywalkEthernetInterface::RegistrationInfo));
@@ -498,7 +500,7 @@ void AirportItlwm::systemWillShutdown(IOOptionBits specifier)
 
 void AirportItlwm::stop(IOService *provider)
 {
-    XYLog("%s\n", __PRETTY_FUNCTION__);XYLog("%s\n", __PRETTY_FUNCTION__);
+    XYLog("%s\n", __PRETTY_FUNCTION__);
     struct _ifnet *ifp = &fHalService->get80211Controller()->ic_ac.ac_if;
 #ifdef AIRPORT_WCL
     if (fNetIf)

@@ -2483,6 +2483,19 @@ iwx_dma_contig_free(struct iwx_dma_info *dma)
     dma->vaddr = NULL;
 }
 
+/* Gives the buffer up, but keeps its memory unused until bus mastering is off. */
+void ItlIwx::
+iwx_dma_contig_retire(struct iwx_dma_info *dma)
+{
+#ifdef AIRPORT_VTD
+    if (dma->mapping.arena)
+        dma->mapping.arena->retire(dma->mapping);
+    dma->vaddr = NULL;
+    dma->paddr = 0;
+    dma->size = 0;
+#endif
+}
+
 /**
  * struct iwl_rx_transfer_desc - transfer descriptor
  * @addr: ptr to free buffer start address
@@ -3546,6 +3559,8 @@ iwx_tvqm_enable_txq(struct iwx_softc *sc, int tid, int ssn, uint32_t size)
 #ifdef AIRPORT_VTD
     bool submitted = false;
 #endif
+    bool fwQueueEnabled = false, fwQueueDisabled = false;
+    const int enableGen = sc->sc_generation;
     int i = 0;
     bus_addr_t paddr;
     int fwqid;
@@ -3655,6 +3670,7 @@ iwx_tvqm_enable_txq(struct iwx_softc *sc, int tid, int ssn, uint32_t size)
     }
 
     resp = (struct iwx_tx_queue_cfg_rsp *)pkt->data;
+    fwQueueEnabled = true;
     fwqid = le16toh(resp->queue_number);
     wr_idx = le16toh(resp->write_pointer);
     if (fwqid >= ARRAY_SIZE(sc->txq)) {
@@ -3680,11 +3696,40 @@ iwx_tvqm_enable_txq(struct iwx_softc *sc, int tid, int ssn, uint32_t size)
     iwx_free_resp(sc, &hcmd);
     return fwqid;
 fail:
-#ifdef AIRPORT_VTD
-    if (submitted)
-        sc->sc_dmat->deferRecycling();
-#endif
     iwx_free_resp(sc, &hcmd);
+    /* The firmware made the queue but we can't use it: take it back before its memory is reused. */
+    if (fwQueueEnabled && enableGen == sc->sc_generation &&
+        !(sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR))) {
+        struct iwx_tx_queue_cfg_cmd disableCmd = {
+            .sta_id = IWX_STATION_ID,
+            .tid = (uint8_t)tid,
+        };
+        struct iwx_host_cmd disableHcmd = {
+            .id = IWX_SCD_QUEUE_CFG,
+            .len = { sizeof(disableCmd), },
+            .data = { &disableCmd, },
+            .flags = IWX_CMD_WANT_RESP,
+            .resp_pkt_len = sizeof(*pkt) + sizeof(*resp),
+        };
+        if (tid >= 0 && tid < 16)
+            (void)iwx_flush_sta_tids(sc, IWX_STATION_ID, uint16_t(1U << tid));
+        if (enableGen == sc->sc_generation && iwx_send_cmd(sc, &disableHcmd) == 0) {
+            fwQueueDisabled = disableHcmd.resp_pkt &&
+                !(disableHcmd.resp_pkt->hdr.group_id & IWX_CMD_FAILED_MSK);
+            iwx_free_resp(sc, &disableHcmd);
+        }
+    }
+#ifdef AIRPORT_VTD
+    /*
+     * Only the descriptor ring and byte count table were handed to the
+     * firmware. Keep those two until bus mastering is off, instead of
+     * stopping all reuse of the 32 MB pool.
+     */
+    if (submitted && !fwQueueDisabled) {
+        iwx_dma_contig_retire(&ring->desc_dma);
+        iwx_dma_contig_retire(&ring->bc_tbl);
+    }
+#endif
 #ifndef AIRPORT_VTD
     iwx_reset_tx_ring(sc, ring);
 #endif

@@ -994,15 +994,15 @@ static int convertNodeToScanResult(ItlHalService *fHalService, struct ieee80211_
     bzero(result, sizeof(*result));
     result->version = APPLE80211_VERSION;
     if (fNextNodeToSend->ni_rsnie_tlv && fNextNodeToSend->ni_rsnie_tlv_len > 0) {
-        result->asr_ie_len = fNextNodeToSend->ni_rsnie_tlv_len;
-        memcpy(result->asr_ie_data, fNextNodeToSend->ni_rsnie_tlv, MIN(result->asr_ie_len, sizeof(result->asr_ie_data)));
+        result->asr_ie_len = MIN(fNextNodeToSend->ni_rsnie_tlv_len, sizeof(result->asr_ie_data));
+        memcpy(result->asr_ie_data, fNextNodeToSend->ni_rsnie_tlv, result->asr_ie_len);
     } else {
         result->asr_ie_len = 0;
     }
     result->asr_beacon_int = fNextNodeToSend->ni_intval;
+    result->asr_nrates = MIN(fNextNodeToSend->ni_rates.rs_nrates, ARRAY_SIZE(result->asr_rates));
     for (int i = 0; i < result->asr_nrates; i++ )
         result->asr_rates[i] = fNextNodeToSend->ni_rates.rs_rates[i];
-    result->asr_nrates = fNextNodeToSend->ni_rates.rs_nrates;
     result->asr_age = (uint32_t)(airport_up_time() - fNextNodeToSend->ni_age_ts);
     result->asr_cap = fNextNodeToSend->ni_capinfo;
     result->asr_channel.version = APPLE80211_VERSION;
@@ -1011,7 +1011,7 @@ static int convertNodeToScanResult(ItlHalService *fHalService, struct ieee80211_
     result->asr_noise = -fHalService->getDriverInfo()->getBSSNoise();
     result->asr_rssi = -(0 - IWM_MIN_DBM - fNextNodeToSend->ni_rssi);
     memcpy(result->asr_bssid, fNextNodeToSend->ni_bssid, IEEE80211_ADDR_LEN);
-    result->asr_ssid_len = fNextNodeToSend->ni_esslen;
+    result->asr_ssid_len = MIN(fNextNodeToSend->ni_esslen, sizeof(result->asr_ssid));
     if (result->asr_ssid_len != 0)
         memcpy(&result->asr_ssid, fNextNodeToSend->ni_essid, result->asr_ssid_len);
     return 0;
@@ -1038,6 +1038,18 @@ getCOLOCATED_NETWORK_SCOPE_ID(apple80211_colocated_network_scope_id *as)
 IOReturn AirportItlwmSkywalkInterface::
 getSCAN_RESULT(struct apple80211_scan_result *sr)
 {
+    /* The node may have been freed since the last call: look for its address, never read through it. */
+    if (fNextNodeToSend != NULL) {
+        struct ieee80211_node *ni;
+        RB_FOREACH(ni, ieee80211_tree, &fHalService->get80211Controller()->ic_tree)
+            if (ni == fNextNodeToSend)
+                break;
+        if (ni == NULL) {
+            fNextNodeToSend = NULL;
+            fScanResultWrapping = false;
+            return 5;
+        }
+    }
     if (fNextNodeToSend == NULL) {
         if (fScanResultWrapping) {
             fScanResultWrapping = false;
