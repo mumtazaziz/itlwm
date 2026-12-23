@@ -116,15 +116,16 @@ taskq_thread(void *xtq)
 
     IORecursiveLockLock(tq->tq_mtx);
     last = (--tq->tq_running == 0);
+    /*
+     * Wake taskq_destroy() before dropping the lock: it frees the lock and
+     * the queue as soon as it sees tq_running == 0.
+     */
+    if (last)
+        IORecursiveLockWakeup(tq->tq_mtx, tq, false);
     IORecursiveLockUnlock(tq->tq_mtx);
 
 //    if (ISSET(tq->tq_flags, TASKQ_MPSAFE))
 //        KERNEL_LOCK();
-
-    if (last) {
-        IOLog("itlwm: taskq %s schedule task wakeup\n", __FUNCTION__);
-        IORecursiveLockWakeup(tq->tq_mtx, tq, false);
-    }
 
 //    kthread_exit(0);
     thread_terminate(current_thread());
@@ -167,7 +168,8 @@ void taskq_create_thread(void *arg)
 
         thread_t new_thread;
         rv = kernel_thread_start((thread_continue_t)taskq_thread, tq, &new_thread);
-        thread_deallocate(new_thread);
+        if (rv == KERN_SUCCESS)
+            thread_deallocate(new_thread);
 
         IOLog("itlwm: taskq %s lock\n", __FUNCTION__);
         IORecursiveLockLock(tq->tq_mtx);
@@ -192,10 +194,14 @@ void
 taskq_init(void)
 {
     systq->tq_mtx = IORecursiveLockAlloc();
+    /* systq is static: an earlier detach left it destroyed. */
+    systq->tq_state = TQ_S_CREATED;
+    systq->tq_running = 0;
     TAILQ_INIT(&systq->tq_worklist);
     thread_t new_thread;
-    kernel_thread_start((thread_continue_t)taskq_create_thread, systq, &new_thread);
-    thread_deallocate(new_thread);
+    if (kernel_thread_start((thread_continue_t)taskq_create_thread, systq,
+        &new_thread) == KERN_SUCCESS)
+        thread_deallocate(new_thread);
 }
 
 struct taskq *
@@ -220,8 +226,9 @@ taskq_create(const char *name, unsigned int nthreads, int ipl,
     TAILQ_INIT(&tq->tq_worklist);
     thread_t new_thread;
     /* try to create a thread to guarantee that tasks will be serviced */
-    kernel_thread_start((thread_continue_t)taskq_create_thread, tq, &new_thread);
-    thread_deallocate(new_thread);
+    if (kernel_thread_start((thread_continue_t)taskq_create_thread, tq,
+        &new_thread) == KERN_SUCCESS)
+        thread_deallocate(new_thread);
     return (tq);
 }
 
@@ -257,6 +264,7 @@ taskq_destroy(struct taskq *tq)
 
     IORecursiveLockUnlock(tq->tq_mtx);
     IORecursiveLockFree(tq->tq_mtx);
+    tq->tq_mtx = NULL;
     if (tq != systq) {
         IOFree(tq, sizeof(*tq));
     }
@@ -269,7 +277,7 @@ task_set(struct task *t, void (*fn)(void *), void *arg, const char *name)
     t->t_func = fn;
     t->t_arg = arg;
     t->t_flags = 0;
-    memcpy(t->name, name, sizeof(t->name));
+    strlcpy(t->name, name, sizeof(t->name));
 }
 
 int
