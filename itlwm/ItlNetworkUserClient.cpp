@@ -18,6 +18,8 @@
 #define super IOUserClient
 OSDefineMetaClassAndStructors( ItlNetworkUserClient, IOUserClient );
 
+extern IOCommandGate *_fCommandGate;
+
 const IOControlMethodAction ItlNetworkUserClient::sMethods[IOCTL_ID_MAX] {
     sDRIVER_INFO,
     sSTA_INFO,
@@ -46,13 +48,14 @@ bool ItlNetworkUserClient::start(IOService *provider)
     if( !super::start( provider ))
         return false;
     fDriver = OSDynamicCast(itlwm, provider);
+    if (fDriver == NULL) {
+        super::stop(provider);
+        return false;
+    }
     fInf = fDriver->getNetworkInterface();
     fIfp = fDriver->getIfp();
     fDriverInfo = fDriver->fHalService->getDriverInfo();
     fDriverController = fDriver->fHalService->getDriverController();
-    if (fDriver == NULL) {
-        return false;
-    }
     return true;
 }
 
@@ -81,14 +84,25 @@ IOReturn ItlNetworkUserClient::externalMethod(uint32_t selector, IOExternalMetho
     bool isSet = selector & IOCTL_MASK;
     selector &= ~IOCTL_MASK;
 //    IOLog("externalMethod invoke. selector=0x%X isSet=%d\n", selector, isSet);
-    if (selector < 0 || selector > IOCTL_ID_MAX) {
+    if (selector >= IOCTL_ID_MAX) {
         return super::externalMethod(selector, arguments, NULL, this, NULL);
     }
     void *data = isSet ? (void *)arguments->structureInput : (void *)arguments->structureOutput;
     if (!data) {
         return kIOReturnError;
     }
-    return sMethods[selector](this, data, isSet);
+    /*
+     * The handlers read and change the node tree and the 802.11 state, which
+     * the receive path also does from inside the main gate.
+     */
+    if (_fCommandGate == NULL)
+        return kIOReturnNotAttached;
+    return _fCommandGate->runAction([](OSObject *, void *arg0, void *arg1,
+        void *arg2, void *arg3) -> IOReturn {
+        uint32_t index = (uint32_t)(uintptr_t)arg1;
+        return sMethods[index](static_cast<ItlNetworkUserClient *>(arg0),
+                               arg2, arg3 != NULL);
+    }, this, (void *)(uintptr_t)selector, data, (void *)(uintptr_t)isSet);
 }
 
 IOReturn ItlNetworkUserClient::
@@ -335,7 +349,7 @@ sDISASSOCIATE(OSObject* target, void* data, bool isSet)
     struct ieee80211com *ic = that->fDriver->fHalService->get80211Controller();
     if (ic->ic_state > IEEE80211_S_AUTH && ic->ic_bss != NULL)
         IEEE80211_SEND_MGMT(ic, ic->ic_bss, IEEE80211_FC0_SUBTYPE_DEAUTH, IEEE80211_REASON_AUTH_LEAVE);
-    ieee80211_del_ess(ic, (char *)dis->ssid, strlen((char *)dis->ssid), 0);
+    ieee80211_del_ess(ic, (char *)dis->ssid, strnlen((char *)dis->ssid, sizeof(dis->ssid)), 0);
     ieee80211_deselect_ess(ic);
     if (TAILQ_EMPTY(&ic->ic_ess)) {
         ic->ic_flags |= IEEE80211_F_AUTO_JOIN;
@@ -357,6 +371,9 @@ IOReturn ItlNetworkUserClient::
 sSCAN(OSObject* target, void* data, bool isSet)
 {
     ItlNetworkUserClient *that = OSDynamicCast(ItlNetworkUserClient, target);
+    /* A scan request starts a new enumeration. */
+    that->fNextNodeToSend = NULL;
+    that->fScanResultWrapping = false;
     ieee80211_begin_cache_bgscan(that->fIfp);
     return kIOReturnSuccess;
 }
@@ -376,6 +393,21 @@ sSCAN_RESULT(OSObject* target, void* data, bool isSet)
             if (that->fNextNodeToSend == NULL) {
                 return kIONoScanResult;
             }
+        }
+    } else {
+        /*
+         * The node may have been freed since the last call. Look for it by
+         * address only, without touching it, and start again if it is gone.
+         */
+        struct ieee80211_node *node;
+        RB_FOREACH(node, ieee80211_tree, &ic->ic_tree) {
+            if (node == that->fNextNodeToSend)
+                break;
+        }
+        if (node == NULL) {
+            that->fNextNodeToSend = RB_MIN(ieee80211_tree, &ic->ic_tree);
+            if (that->fNextNodeToSend == NULL)
+                return kIONoScanResult;
         }
     }
     bzero(ni, sizeof(*ni));
