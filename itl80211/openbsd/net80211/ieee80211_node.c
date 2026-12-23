@@ -406,7 +406,9 @@ ieee80211_add_ess(struct ieee80211com *ic, struct ieee80211_join *join)
     if (join->i_flags & IEEE80211_JOIN_WPA) {
         if (join->i_wpaparams.i_enabled) {
             if (!(ic->ic_caps & IEEE80211_C_RSN)) {
-                free(ess);
+                /* An existing entry is still on ic_ess. */
+                if (new_value)
+                    free(ess);
                 return ENODEV;
             }
             ieee80211_ess_setwpaparms(ess,
@@ -424,7 +426,9 @@ ieee80211_add_ess(struct ieee80211com *ic, struct ieee80211_join *join)
     } else if (join->i_flags & IEEE80211_JOIN_NWKEY) {
         if (join->i_nwkey.i_wepon) {
             if (!(ic->ic_caps & IEEE80211_C_WEP)) {
-                free(ess);
+                /* An existing entry is still on ic_ess. */
+                if (new_value)
+                    free(ess);
                 return ENODEV;
             }
             ieee80211_ess_setnwkeys(ess, &join->i_nwkey);
