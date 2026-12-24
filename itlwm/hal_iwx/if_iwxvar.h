@@ -600,6 +600,7 @@ struct iwx_softc {
     pci_intr_handle_t ih;
 
 	struct task		init_task; /* NB: not reference-counted */
+	CTimeout		*sc_rfkill_timer; /* polls a pressed RF-kill switch */
 //	struct refcnt		task_refs;
 	struct task newstate_task;
 	enum ieee80211_state	ns_nstate;

@@ -175,6 +175,7 @@ detach(IOPCIDevice *device)
             that->com.sc_ic.ic_ac.ac_if.if_flags &= ~(IFF_UP | IFF_RUNNING);
             that->com.sc_ic.ic_state = IEEE80211_S_INIT;
             timeout_del(&that->com.sc_ic.ic_bgscan_timeout);
+            timeout_free(&that->com.sc_rfkill_timer);
             that->com.sc_flags |= IWX_FLAG_SHUTDOWN;
             that->com.sc_generation++;
             pci->setBusMasterEnable(false);
@@ -185,6 +186,8 @@ detach(IOPCIDevice *device)
                 that->iwx_reset_tx_ring(&that->com, &that->com.txq[i]);
             return kIOReturnSuccess;
         }, this, device);
+#else
+    timeout_free(&com.sc_rfkill_timer);
 #endif
     struct _ifnet *ifp = &com.sc_ic.ic_ac.ac_if;
     struct iwx_softc *sc = &com;
@@ -2964,6 +2967,33 @@ iwx_check_rfkill(struct iwx_softc *sc)
 
     splx(s);
     return rv;
+}
+
+/*
+ * With AIRPORT_VTD, iwx_stop_device turns PCI bus mastering off. MSI and MSI-X
+ * are bus-master writes, so the interrupt for the hardware RF-kill switch being
+ * released never arrives. Read the switch once a second while it is on, and
+ * restart the card when it is released, as the interrupt path would.
+ */
+void ItlIwx::
+iwx_rfkill_poll(void *arg)
+{
+    struct iwx_softc *sc = (struct iwx_softc *)arg;
+    ItlIwx *that = container_of(sc, ItlIwx, com);
+    
+    if (!(sc->sc_flags & IWX_FLAG_RFKILL))
+        return;
+    
+    uint32_t v = IWX_READ(sc, IWX_CSR_GP_CNTRL);
+    /* All ones: the card doesn't answer. SHUTDOWN: a stop is still running. */
+    if (v != 0xffffffff && (v & IWX_CSR_GP_CNTRL_REG_FLAG_HW_RF_KILL_SW) &&
+        !(sc->sc_flags & IWX_FLAG_SHUTDOWN)) {
+        if (that->iwx_check_rfkill(sc) == 0) {
+            task_add(systq, &sc->init_task);
+            return;
+        }
+    }
+    timeout_add_msec(&sc->sc_rfkill_timer, 1000);
 }
 
 void ItlIwx::
@@ -12264,7 +12294,8 @@ iwx_intr(OSObject *object, IOInterruptEventSource* sender, int count)
     if (r1 & IWX_CSR_INT_BIT_RF_KILL) {
         handled |= IWX_CSR_INT_BIT_RF_KILL;
         XYLog("%s RF_KILL has been toggled\n", __FUNCTION__);
-        that->iwx_check_rfkill(sc);
+        if (that->iwx_check_rfkill(sc))
+            timeout_add_msec(&sc->sc_rfkill_timer, 1000);
         task_add(systq, &sc->init_task);
         rv = 1;
         goto out_ena;
@@ -12408,7 +12439,8 @@ iwx_intr_msix(OSObject *object, IOInterruptEventSource* sender, int count)
     }
     
     if (inta_hw & IWX_MSIX_HW_INT_CAUSES_REG_RF_KILL) {
-        that->iwx_check_rfkill(sc);
+        if (that->iwx_check_rfkill(sc))
+            timeout_add_msec(&sc->sc_rfkill_timer, 1000);
         task_add(systq, &sc->init_task);
     }
     
@@ -14088,6 +14120,7 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
         ml_init(&rxba->entries[j].frames);
     }
     task_set(&sc->init_task, iwx_init_task, sc, "iwx_init_task");
+    timeout_set(&sc->sc_rfkill_timer, iwx_rfkill_poll, sc);
     task_set(&sc->newstate_task, iwx_newstate_task, sc, "iwx_newstate_task");
     task_set(&sc->ba_task, iwx_ba_task, sc, "iwx_ba_task");
     task_set(&sc->mac_ctxt_task, iwx_mac_ctxt_task, sc, "iwx_mac_ctxt_task");

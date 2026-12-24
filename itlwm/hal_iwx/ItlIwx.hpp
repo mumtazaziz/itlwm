@@ -490,6 +490,7 @@ public:
     void    iwx_attach_hook(struct device *);
     bool    iwx_attach(struct iwx_softc *, struct pci_attach_args *);
     static void    iwx_init_task(void *);
+    static void    iwx_rfkill_poll(void *);
     int    iwx_activate(struct iwx_softc *, int);
     int    iwx_resume(struct iwx_softc *);
     
