@@ -9281,7 +9281,6 @@ iwx_scan(struct iwx_softc *sc)
         ieee80211_setmode(ic, IEEE80211_MODE_AUTO);
     
     sc->sc_flags |= IWX_FLAG_SCANNING;
-    sc->sc_scan_cut = false;
     if (ifp->if_flags & IFF_DEBUG)
         XYLog("%s: %s -> %s\n", ifp->if_xname,
               ieee80211_state_name[ic->ic_state],
@@ -9354,13 +9353,28 @@ iwx_scan_cut(struct ieee80211com *ic)
     if (ic->ic_state != IEEE80211_S_SCAN ||
         (sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN | IWX_FLAG_SHUTDOWN)) != IWX_FLAG_SCANNING)
         return ENOENT;
-    if (sc->sc_scan_cut)
-        return 0;
+    if (sc->sc_scan_cut) {
+        uint64_t now, elapsed;
+        clock_get_uptime(&now);
+        absolutetime_to_nanoseconds(now - sc->sc_scan_cut_time, &elapsed);
+        if (elapsed < 2 * NSEC_PER_SEC)
+            return 0;
+        /* No completion: without a restart this pass would never end and Wi-Fi would stay down. */
+        XYLog("%s: the firmware did not end the scan, restarting it\n", DEVNAME(sc));
+        sc->sc_scan_cut = false;
+        sc->sc_scan_cut_bad = true;
+        task_add(systq, &sc->init_task);
+        return EIO;
+    }
+    if (!sc->sc_scan_cut_ready || sc->sc_scan_cut_bad)
+        return EOPNOTSUPP;
     err = that->iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_LONG_GROUP, IWX_SCAN_ABORT_UMAC),
                                  IWX_CMD_ASYNC, sizeof(cmd), &cmd);
     XYLog("%s: err=%d\n", __FUNCTION__, err);
-    if (err == 0)
+    if (err == 0) {
         sc->sc_scan_cut = true;
+        clock_get_uptime(&sc->sc_scan_cut_time);
+    }
     return err;
 }
 
@@ -10626,6 +10640,8 @@ iwx_endscan(struct iwx_softc *sc)
         return;
     
     sc->sc_flags &= ~(IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN);
+    sc->sc_scan_cut = false;
+    sc->sc_scan_cut_ready = true;
     ieee80211_end_scan(&ic->ic_if);
 }
 
@@ -11306,6 +11322,7 @@ iwx_stop(struct _ifnet *ifp)
     }
     
     sc->sc_flags &= ~(IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN);
+    sc->sc_scan_cut = sc->sc_scan_cut_ready = false;
     sc->sc_flags &= ~IWX_FLAG_MAC_ACTIVE;
     sc->sc_flags &= ~IWX_FLAG_BINDING_ACTIVE;
     sc->sc_flags &= ~IWX_FLAG_STA_ACTIVE;
@@ -12308,6 +12325,8 @@ iwx_intr(OSObject *object, IOInterruptEventSource* sender, int count)
 #endif
         
         XYLog("%s: fatal firmware error\n", DEVNAME(sc));
+        if (sc->sc_scan_cut)
+            sc->sc_scan_cut_bad = true;
         if ((sc->sc_flags & IWX_FLAG_SHUTDOWN) == 0)
             task_add(systq, &sc->init_task);
         rv = 1;
@@ -12420,6 +12439,8 @@ iwx_intr_msix(OSObject *object, IOInterruptEventSource* sender, int count)
 #endif
         
         XYLog("%s: fatal firmware error\n", DEVNAME(sc));
+        if (sc->sc_scan_cut)
+            sc->sc_scan_cut_bad = true;
         if ((sc->sc_flags & IWX_FLAG_SHUTDOWN) == 0)
             task_add(systq, &sc->init_task);
         return 1;

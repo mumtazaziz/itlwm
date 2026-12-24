@@ -694,7 +694,11 @@ struct iwx_softc {
 	uint32_t sc_hw_mask;
 
 	int sc_generation;
-	bool sc_scan_cut;	/* told the firmware to end the running scan pass early */
+	/* Ending a running scan pass early, see iwx_scan_cut(). */
+	bool sc_scan_cut;	/* asked the firmware, no completion yet */
+	bool sc_scan_cut_ready;	/* a pass has completed since the firmware started */
+	bool sc_scan_cut_bad;	/* failed once: not used again until the driver is loaded anew */
+	uint64_t sc_scan_cut_time;
 	int sc_start_try;		/* 1 to 3 while the first start runs, else 0 */
 	int sc_start_recorded;	/* this try already wrote its failure */
 
