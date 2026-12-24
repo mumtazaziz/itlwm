@@ -436,6 +436,9 @@ struct ieee80211com {
 				    struct ieee80211_node *, u_int8_t);
 	void			(*ic_updateprot)(struct ieee80211com *);
 	int			(*ic_bgscan_start)(struct ieee80211com *);
+	/* Ends the running foreground scan pass early. Optional; the pass then completes as usual.
+	 * ENOENT: no pass is running, the next one is about to start. */
+	int			(*ic_scan_cut)(struct ieee80211com *);
     /* The channel width has changed (20<->2040) */
     void            (*ic_update_chw)(struct ieee80211com *);
 #ifdef AIRPORT_WCL
