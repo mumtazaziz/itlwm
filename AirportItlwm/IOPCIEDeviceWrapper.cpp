@@ -85,9 +85,14 @@ probe(IOService *provider, SInt32 *score)
     if (!fHalService)
         fHalService = kind == 1 ? static_cast<ItlHalService *>(new ItlIwx) :
             kind == 2 ? static_cast<ItlHalService *>(new ItlIwm) : static_cast<ItlHalService *>(new ItlIwn);
-    // findPCICapability returns the offset, 0 when the capability is absent.
-    const UInt8 msixCap = UInt8(device->findPCICapability(PCI_CAP_ID_MSIX));
-    const UInt8 msiCap = UInt8(device->findPCICapability(PCI_CAP_ID_MSI));
+    // findPCICapability returns the capability register's value (0 when absent) and writes the
+    // offset through its pointer. Using the value as the offset wrote config offsets 0x13 and 0x07
+    // instead of the MSI-X and MSI control words, so MSI-X stayed on when another system had left it on.
+    UInt8 msixCap = 0, msiCap = 0;
+    if (!device->findPCICapability(PCI_CAP_ID_MSIX, &msixCap))
+        msixCap = 0;
+    if (!device->findPCICapability(PCI_CAP_ID_MSI, &msiCap))
+        msiCap = 0;
     if (!fHalService || (!msiCap && !msixCap)) {
         XYLog("%s %s\n", __FUNCTION__, fHalService ? "No MSI cap" : "no memory");
         OSSafeReleaseNULL(fHalService);
