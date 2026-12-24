@@ -1316,13 +1316,17 @@ iwx_function_reset(struct iwx_softc *sc)
 {
     IOPCIDevice *dev = sc->sc_pcitag;
     const int exp = sc->sc_cap_off;
-    const UInt8 msi = UInt8(dev->findPCICapability(kIOPCICapabilityIDMSI));
-    const UInt8 pm = UInt8(dev->findPCICapability(kIOPCICapabilityIDPowerManagement));
+    UInt8 msi = 0, pm = 0;
     uint32_t head[16], msiRegs[4] = {};
     int i, waited;
     
     if (!exp || !(dev->configRead32(exp + 0x04) & (1U << 28)))
         return ENOTSUP;
+    /* The offset comes back through the pointer; the return value is the register itself. */
+    if (!dev->findPCICapability(kIOPCICapabilityIDMSI, &msi))
+        msi = 0;
+    if (!dev->findPCICapability(kIOPCICapabilityIDPowerManagement, &pm))
+        pm = 0;
     
     if (sc->sc_ih)
         sc->sc_ih->disable();
