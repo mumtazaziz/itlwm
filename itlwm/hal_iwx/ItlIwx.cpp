@@ -9969,6 +9969,11 @@ iwx_auth(struct iwx_softc *sc)
     
     splassert(IPL_NET);
     
+    // A new access point counts its own sequence numbers. ic_bss outlives a change of network, and 0 is a valid
+    // number, so start outside the 12-bit space (as iwlwifi does when it adds a station).
+    memset(in->dup_data.last_seq, 0xff, sizeof(in->dup_data.last_seq));
+    memset(in->dup_data.last_sub_frame, 0, sizeof(in->dup_data.last_sub_frame));
+    
     in->in_ni.ni_chw = IEEE80211_CHAN_WIDTH_20_NOHT;
     in->in_ni.ni_flags &= ~(IEEE80211_NODE_HT |
                             IEEE80211_NODE_QOS |

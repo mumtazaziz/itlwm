@@ -2311,6 +2311,10 @@ iwm_auth(struct iwm_softc *sc)
     
     splassert(IPL_NET);
     
+    // As in iwx_auth: the new access point's sequence numbers start fresh, and 0 is a valid one.
+    memset(in->dup_data.last_seq, 0xff, sizeof(in->dup_data.last_seq));
+    memset(in->dup_data.last_sub_frame, 0, sizeof(in->dup_data.last_sub_frame));
+    
     in->in_ni.ni_chw = IEEE80211_CHAN_WIDTH_20_NOHT;
     in->in_ni.ni_flags &= ~(IEEE80211_NODE_HT |
                             IEEE80211_NODE_QOS |
