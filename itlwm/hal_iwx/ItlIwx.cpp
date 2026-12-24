@@ -1305,6 +1305,75 @@ iwx_start_failed(struct iwx_softc *sc, const char *step, int err)
     }
 }
 
+/*
+ * PCI function level reset: the strongest reset the card itself offers. A software reset does not clear everything
+ * another system can leave behind: after Windows the firmware did not start until the laptop was switched off.
+ * iwlwifi and the laptop's own ACPI _RST method for this card use the same reset. Memory access must be off already.
+ * Returns ENODEV when the card did not come back, ENOTSUP when it has no such reset.
+ */
+int ItlIwx::
+iwx_function_reset(struct iwx_softc *sc)
+{
+    IOPCIDevice *dev = sc->sc_pcitag;
+    const int exp = sc->sc_cap_off;
+    const UInt8 msi = UInt8(dev->findPCICapability(kIOPCICapabilityIDMSI));
+    const UInt8 pm = UInt8(dev->findPCICapability(kIOPCICapabilityIDPowerManagement));
+    uint32_t head[16], msiRegs[4] = {};
+    int i, waited;
+    
+    if (!exp || !(dev->configRead32(exp + 0x04) & (1U << 28)))
+        return ENOTSUP;
+    
+    if (sc->sc_ih)
+        sc->sc_ih->disable();
+    
+    const uint16_t command = dev->configRead16(kIOPCIConfigCommand);
+    for (i = 0; i < 16; i++)
+        head[i] = dev->configRead32(i * 4);
+    const uint16_t devctl = dev->configRead16(exp + 0x08);
+    const uint16_t devctl2 = dev->configRead16(exp + 0x28);
+    const uint16_t pmcsr = pm ? dev->configRead16(pm + 4) : 0;
+    const uint16_t msiControl = msi ? dev->configRead16(msi + 2) : 0;
+    if (msi)
+        for (i = 1; i < 4; i++)
+            msiRegs[i] = dev->configRead32(msi + i * 4);
+    
+    /* No new requests, then let the open ones finish. */
+    dev->configWrite16(kIOPCIConfigCommand, kIOPCICommandInterruptDisable);
+    for (waited = 0; waited < 1000 && (dev->configRead16(exp + 0x0a) & 0x20); waited += 10)
+        IOSleep(10);
+    
+    dev->configWrite16(exp + 0x08, devctl | 0x8000);
+    IOSleep(100);
+    for (waited = 100; waited < 1100; waited += 20) {
+        const uint32_t id = dev->configRead32(kIOPCIConfigVendorID);
+        if (id == head[0])
+            break;
+        IOSleep(20);
+    }
+    if (dev->configRead32(kIOPCIConfigVendorID) != head[0])
+        return ENODEV;
+    
+    dev->configWrite16(exp + 0x08, devctl & 0x7fff);
+    dev->configWrite16(exp + 0x28, devctl2);
+    if (pm)
+        dev->configWrite16(pm + 4, pmcsr & 0x7ffc);
+    for (i = 15; i >= 3; i--)
+        dev->configWrite32(i * 4, head[i]);
+    if (msi) {
+        dev->configWrite32(msi + 4, msiRegs[1]);
+        dev->configWrite32(msi + 8, msiRegs[2]);
+        if (msiControl & 0x80)
+            dev->configWrite16(msi + 12, uint16_t(msiRegs[3]));
+        dev->configWrite16(msi + 2, msiControl);
+    }
+    dev->configWrite16(kIOPCIConfigCommand, command);
+    
+    if (sc->sc_ih)
+        sc->sc_ih->enable();
+    return 0;
+}
+
 void ItlIwx::
 iwx_clear_persistence_bit(struct iwx_softc *sc)
 {
@@ -3463,7 +3532,9 @@ iwx_nic_init(struct iwx_softc *sc)
 {
     int err;
     
-    iwx_apm_init(sc);
+    err = iwx_apm_init(sc);
+    if (err)
+        return err;
     iwx_nic_config(sc);
     
     err = iwx_nic_rx_init(sc);
@@ -5007,6 +5078,19 @@ iwx_load_firmware(struct iwx_softc *sc)
     if (err || !sc->sc_uc.uc_ok) {
         /* Before anything is stopped: the registers show whether the firmware ran and only its interrupt was lost. */
         iwx_start_failed(sc, "wait for firmware", err);
+        if (sc->sc_start_try > 0 && iwx_nic_lock(sc)) {
+            char text[160], key[24];
+            snprintf(text, sizeof(text), "SecBoot %08x %08x, UMAC PC %08x, LMAC PC %08x, HPM %08x, WPROT %08x",
+                     iwx_read_umac_prph(sc, IWX_UMAG_SB_CPU_1_STATUS),
+                     iwx_read_umac_prph(sc, IWX_UMAG_SB_CPU_2_STATUS),
+                     iwx_read_umac_prph(sc, IWX_UREG_UMAC_CURRENT_PC),
+                     iwx_read_umac_prph(sc, IWX_UREG_LMAC1_CURRENT_PC),
+                     iwx_read_umac_prph(sc, IWX_HPM_DEBUG),
+                     iwx_read_umac_prph(sc, IWX_PREG_PRPH_WPROT_22000));
+            iwx_nic_unlock(sc);
+            snprintf(key, sizeof(key), "ItlwmStartFirmware%d", sc->sc_start_try);
+            sc->sc_pcitag->setProperty(key, text);
+        }
 #ifdef AIRPORT_VTD
         sc->sc_dmat->deferRecycling();
 #endif
@@ -13576,8 +13660,16 @@ iwx_preinit(struct iwx_softc *sc)
     
     /*
      * This first start happens once, while the driver attaches: a failure here meant no Wi-Fi until the next boot.
-     * Like iwlwifi (IWL_MAX_INIT_RETRY), try up to two more times, each after a full stop.
+     * Like iwlwifi (IWL_MAX_INIT_RETRY), try up to two more times, each after a full stop and a function reset.
      */
+    {
+        char text[128];
+        snprintf(text, sizeof(text), "INT %08x GP %08x HWIF %08x RESET %08x PCI %08x",
+                 IWX_READ(sc, IWX_CSR_INT), IWX_READ(sc, IWX_CSR_GP_CNTRL),
+                 IWX_READ(sc, IWX_CSR_HW_IF_CONFIG_REG), IWX_READ(sc, IWX_CSR_RESET),
+                 sc->sc_pcitag->configRead32(kIOPCIConfigCommand));
+        sc->sc_pcitag->setProperty("ItlwmStartFound", text);
+    }
     for (sc->sc_start_try = 1; ; sc->sc_start_try++) {
         AbsoluteTime begin, end;
         uint64_t ns;
@@ -13605,9 +13697,15 @@ iwx_preinit(struct iwx_softc *sc)
               err ? "failed" : "started", err, ns / NSEC_PER_MSEC);
         if (!err || err == ENXIO || sc->sc_start_try > 2)
             break;
-        IOSleep(100);
+        int resetErr = iwx_function_reset(sc);
+        sc->sc_pcitag->setProperty("ItlwmStartReset", resetErr, 32);
+        IOLog("itlwm: function reset after try %d: %d\n", sc->sc_start_try, resetErr);
         if (generation != sc->sc_generation)
             return ENXIO;
+        if (resetErr == ENODEV)
+            break;
+        if (resetErr)
+            IOSleep(100);
     }
     sc->sc_start_try = 0;
     if (err)

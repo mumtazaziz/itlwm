@@ -95,6 +95,8 @@ probe(IOService *provider, SInt32 *score)
         OSCompareAndSwap(1, 0, &gCardClaimed);
         return NULL;
     }
+    // How the last system left the card's interrupts; Windows and Linux use MSI-X.
+    device->setProperty("ItlwmFoundMsix", msixCap ? device->configRead16(msixCap + PCI_MSIX_FLAGS) : 0, 16);
     if (msixCap)
         pciMsiXClearAndSet(device, msixCap, PCI_MSIX_FLAGS_ENABLE, 0);
     if (msiCap)
