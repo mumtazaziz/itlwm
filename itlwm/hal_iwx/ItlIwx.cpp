@@ -148,6 +148,8 @@ bool ItlIwx::attach(IOPCIDevice *device)
     pci.pa_tag = device;
     pci.workloop = getMainWorkLoop();
 #ifdef AIRPORT_VTD
+    /* Off until iwx_start_hw() has reset the card: a previous driver's firmware may still be running on it. */
+    device->setBusMasterEnable(false);
     if (!prepareDma(device, 36))
         return false;
     pci.pa_dmat = dmaArena;
@@ -1281,6 +1283,28 @@ iwx_force_power_gating(struct iwx_softc *sc)
        IWX_HPM_HIPM_GEN_CFG_CR_FORCE_ACTIVE);
 }
 
+/*
+ * Record why a chip start failed: in the unified log, because kprintf does not get there, and for the first start
+ * also on the PCI device ("ItlwmStartFailure1" to "3"). Only plain registers are read; those are safe in any state.
+ */
+void ItlIwx::
+iwx_start_failed(struct iwx_softc *sc, const char *step, int err)
+{
+    char text[224], key[24];
+    
+    sc->sc_start_recorded = 1;
+    snprintf(text, sizeof(text), "%s: error %d, INT %08x mask %08x FH %08x GP %08x HWIF %08x RESET %08x PCI %08x",
+             step, err, IWX_READ(sc, IWX_CSR_INT), IWX_READ(sc, IWX_CSR_INT_MASK),
+             IWX_READ(sc, IWX_CSR_FH_INT_STATUS), IWX_READ(sc, IWX_CSR_GP_CNTRL),
+             IWX_READ(sc, IWX_CSR_HW_IF_CONFIG_REG), IWX_READ(sc, IWX_CSR_RESET),
+             sc->sc_pcitag->configRead32(kIOPCIConfigCommand));
+    IOLog("itlwm: chip start failed, try %d: %s\n", sc->sc_start_try, text);
+    if (sc->sc_start_try > 0) {
+        snprintf(key, sizeof(key), "ItlwmStartFailure%d", sc->sc_start_try);
+        sc->sc_pcitag->setProperty(key, text);
+    }
+}
+
 void ItlIwx::
 iwx_clear_persistence_bit(struct iwx_softc *sc)
 {
@@ -1296,6 +1320,9 @@ iwx_clear_persistence_bit(struct iwx_softc *sc)
         
         if (wprot_val & IWX_PREG_WFPM_ACCESS) {
             XYLog("Error, can not clear persistence bit\n");
+            /* Not a failure by itself; iwlwifi gives up here, so keep a note in case the start fails later. */
+            IOLog("itlwm: the card's persistence bit is locked\n");
+            sc->sc_pcitag->setProperty("ItlwmPersistenceLocked", true);
             return;
         }
         iwx_write_prph_unlocked(sc, IWX_HPM_DEBUG,
@@ -3230,20 +3257,32 @@ iwx_start_hw(struct iwx_softc *sc)
 #ifdef AIRPORT_VTD
     if (dmaDetaching)
         return ENXIO;
-    sc->sc_pcitag->setBusMasterEnable(true);
+    /* Firmware left running by a previous driver must not reach memory: DMA stays off until the reset. */
+    sc->sc_pcitag->setBusMasterEnable(false);
 #endif
     XYLog("%s\n", __FUNCTION__);
     int err;
     
     err = iwx_prepare_card_hw(sc);
-    if (err)
+    if (err) {
+        iwx_start_failed(sc, "take ownership", err);
         return err;
+    }
     
     iwx_clear_persistence_bit(sc);
     
     /* Reset the entire device */
     IWX_SETBITS(sc, IWX_CSR_RESET, IWX_CSR_RESET_REG_FLAG_SW_RESET);
     DELAY(5000);
+#ifdef AIRPORT_VTD
+    sc->sc_pcitag->setBusMasterEnable(true);
+#endif
+    /* The reset gives the card up; take it again before touching it, as iwlwifi does. */
+    err = iwx_prepare_card_hw(sc);
+    if (err) {
+        iwx_start_failed(sc, "take ownership after reset", err);
+        return err;
+    }
     
     if (sc->sc_device_family == IWX_DEVICE_FAMILY_22000 && sc->sc_integrated) {
         IWX_SETBITS(sc, IWX_CSR_GP_CNTRL,
@@ -3254,6 +3293,7 @@ iwx_start_hw(struct iwx_softc *sc)
                           IWX_CSR_GP_CNTRL_REG_FLAG_MAC_CLOCK_READY, 25000)) {
             XYLog("%s: timeout waiting for clock stabilization\n",
                   DEVNAME(sc));
+            iwx_start_failed(sc, "clock before power gating", ETIMEDOUT);
             return ETIMEDOUT;
         }
         
@@ -3262,11 +3302,18 @@ iwx_start_hw(struct iwx_softc *sc)
         /* Reset the entire device */
         IWX_SETBITS(sc, IWX_CSR_RESET, IWX_CSR_RESET_REG_FLAG_SW_RESET);
         DELAY(5000);
+        err = iwx_prepare_card_hw(sc);
+        if (err) {
+            iwx_start_failed(sc, "take ownership after second reset", err);
+            return err;
+        }
     }
     
     err = iwx_apm_init(sc);
-    if (err)
+    if (err) {
+        iwx_start_failed(sc, "clock", err);
         return err;
+    }
     
     iwx_init_msix_hw(sc);
     
@@ -4948,6 +4995,7 @@ iwx_load_firmware(struct iwx_softc *sc)
         err = iwx_ctxt_info_init(sc, fws);
     if (err) {
         XYLog("%s: could not init context info\n", DEVNAME(sc));
+        iwx_start_failed(sc, "hand over firmware", err);
         return err;
     }
     
@@ -4957,6 +5005,8 @@ iwx_load_firmware(struct iwx_softc *sc)
     if (!err && !sc->sc_uc.uc_ok)
         err = EIO;
     if (err || !sc->sc_uc.uc_ok) {
+        /* Before anything is stopped: the registers show whether the firmware ran and only its interrupt was lost. */
+        iwx_start_failed(sc, "wait for firmware", err);
 #ifdef AIRPORT_VTD
         sc->sc_dmat->deferRecycling();
 #endif
@@ -13512,29 +13562,54 @@ iwx_preinit(struct iwx_softc *sc)
     int err, generation = sc->sc_generation;
     static int attached;
     
-    err = iwx_prepare_card_hw(sc);
-    if (err) {
-        XYLog("%s: could not initialize hardware\n", DEVNAME(sc));
-        return err;
-    }
-    
     if (attached) {
+        err = iwx_prepare_card_hw(sc);
+        if (err) {
+            XYLog("%s: could not initialize hardware\n", DEVNAME(sc));
+            return err;
+        }
         /* Update MAC in case the upper layers changed it. */
         IEEE80211_ADDR_COPY(sc->sc_ic.ic_myaddr,
                             ((struct arpcom *)ifp)->ac_enaddr);
         return 0;
     }
     
-    err = iwx_start_hw(sc);
-    if (err) {
-        XYLog("%s: could not initialize hardware\n", DEVNAME(sc));
-        return err;
+    /*
+     * This first start happens once, while the driver attaches: a failure here meant no Wi-Fi until the next boot.
+     * Like iwlwifi (IWL_MAX_INIT_RETRY), try up to two more times, each after a full stop.
+     */
+    for (sc->sc_start_try = 1; ; sc->sc_start_try++) {
+        AbsoluteTime begin, end;
+        uint64_t ns;
+        clock_get_uptime(&begin);
+        sc->sc_start_recorded = 0;
+        err = iwx_start_hw(sc);
+        if (!err) {
+            err = iwx_run_init_mvm_ucode(sc, 1);
+            if (generation != sc->sc_generation)
+                return ENXIO;
+            if (err && !sc->sc_start_recorded)
+                iwx_start_failed(sc, "set up firmware", err);
+        }
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        iwx_stop_device(sc);
+        clock_get_uptime(&end);
+        SUB_ABSOLUTETIME(&end, &begin);
+        absolutetime_to_nanoseconds(end, &ns);
+        /* On the PCI device, which stays in the registry when the attach fails. */
+        sc->sc_pcitag->setProperty("ItlwmStartTries", sc->sc_start_try, 32);
+        sc->sc_pcitag->setProperty("ItlwmStartLastTryMs", ns / NSEC_PER_MSEC, 32);
+        sc->sc_pcitag->setProperty("ItlwmStartResult", err ? "failed" : "started");
+        IOLog("itlwm: chip start, try %d: %s, error %d, %llu ms\n", sc->sc_start_try,
+              err ? "failed" : "started", err, ns / NSEC_PER_MSEC);
+        if (!err || err == ENXIO || sc->sc_start_try > 2)
+            break;
+        IOSleep(100);
+        if (generation != sc->sc_generation)
+            return ENXIO;
     }
-    
-    err = iwx_run_init_mvm_ucode(sc, 1);
-    if (generation != sc->sc_generation)
-        return ENXIO;
-    iwx_stop_device(sc);
+    sc->sc_start_try = 0;
     if (err)
         return err;
     
@@ -13617,7 +13692,9 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
 
     /* Enable bus-mastering and hardware bug workaround. */
     reg = pci_conf_read(sc->sc_pct, sc->sc_pcitag, PCI_COMMAND_STATUS_REG);
+#ifndef AIRPORT_VTD
     reg |= PCI_COMMAND_MASTER_ENABLE;
+#endif
     /* if !MSI */
     if (reg & PCI_COMMAND_INTERRUPT_DISABLE) {
         reg &= ~PCI_COMMAND_INTERRUPT_DISABLE;

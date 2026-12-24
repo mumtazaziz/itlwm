@@ -265,6 +265,7 @@ public:
     int    iwx_set_hw_ready(struct iwx_softc *);
     int    iwx_prepare_card_hw(struct iwx_softc *);
     void    iwx_force_power_gating(struct iwx_softc *);
+    void    iwx_start_failed(struct iwx_softc *, const char *, int);
     void    iwx_clear_persistence_bit(struct iwx_softc *);
     void    iwx_apm_config(struct iwx_softc *);
     int    iwx_apm_init(struct iwx_softc *);
