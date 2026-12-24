@@ -4774,6 +4774,9 @@ iwx_ba_task(void *arg)
             break;
         if (sc->ba_tx.start_tidmask & (1 << tid)) {
             ba = &ni->ni_tx_ba[tid];
+            // Each session stands on its own. An error left from another TID, or from the end of a receive session
+            // above, would take back the one opened here.
+            err = qid = 0;
             XYLog("%s ba_tx_start tid=%d, ssn=%d\n", __FUNCTION__, tid, ba->ba_winstart);
             if (!that->iwx_nic_lock(sc)) {
                 err = -1;
