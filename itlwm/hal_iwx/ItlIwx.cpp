@@ -175,6 +175,7 @@ detach(IOPCIDevice *device)
             that->com.sc_ic.ic_ac.ac_if.if_flags &= ~(IFF_UP | IFF_RUNNING);
             that->com.sc_ic.ic_state = IEEE80211_S_INIT;
             timeout_del(&that->com.sc_ic.ic_bgscan_timeout);
+            timeout_del(&that->com.init_retry_to);
             that->com.sc_flags |= IWX_FLAG_SHUTDOWN;
             that->com.sc_generation++;
             pci->setBusMasterEnable(false);
@@ -188,6 +189,7 @@ detach(IOPCIDevice *device)
 #endif
     struct _ifnet *ifp = &com.sc_ic.ic_ac.ac_if;
     struct iwx_softc *sc = &com;
+    timeout_free(&sc->init_retry_to);
 #ifdef AIRPORT_VTD
     releaseAll();
     taskq_destroy(systq);
@@ -268,6 +270,7 @@ IOReturn ItlIwx::enable(IONetworkInterface *netif)
         return kIOReturnSuccess;
     }
     ifp->if_flags |= IFF_UP;
+    com.sc_init_retries = 0;
     iwx_activate(&com, DVACT_RESUME);
     iwx_activate(&com, DVACT_WAKEUP);
     return kIOReturnSuccess;
@@ -5036,10 +5039,26 @@ out:
     return err;
 }
 
+/*
+ * A wait ran out. That does not show that the card is silent: while macOS starts, the whole system can stand still for
+ * several seconds, and then the limit passes although the answer has been in memory all along, with its interrupt still
+ * waiting for the gate this thread holds. Handle what has arrived. Returns false on the work loop's own thread, which
+ * may be in the middle of handling these very messages.
+ */
+bool ItlIwx::
+iwx_handle_late_answers(struct iwx_softc *sc)
+{
+    if (getMainWorkLoop()->onThread())
+        return false;
+    iwx_notif_intr(sc);
+    return true;
+}
+
 int ItlIwx::
 iwx_wait_notification(struct iwx_softc *sc, int *value, int bits, uint32_t milliseconds)
 {
     int generation = sc->sc_generation;
+    int late = 0;
     AbsoluteTime deadline;
     clock_interval_to_deadline(milliseconds, kMillisecondScale,
         reinterpret_cast<uint64_t *>(&deadline));
@@ -5047,8 +5066,17 @@ iwx_wait_notification(struct iwx_softc *sc, int *value, int bits, uint32_t milli
         int result = getMainCommandGate()->commandSleep(value, deadline, THREAD_UNINT);
         if (generation != sc->sc_generation)
             return ENXIO;
-        if (result != THREAD_AWAKENED && (*value & bits) != bits)
+        if (result != THREAD_AWAKENED && (*value & bits) != bits) {
+            /* Then up to half a second more, with the gate free, for an answer that is still on its way. */
+            if (result == THREAD_TIMED_OUT && late++ < IWX_LATE_WAITS && iwx_handle_late_answers(sc)) {
+                if (generation == sc->sc_generation && (*value & bits) == bits)
+                    iwx_count(sc, "ItlwmLateAnswers", ++sc->sc_late_answers);
+                clock_interval_to_deadline(IWX_LATE_WAIT_MS, kMillisecondScale,
+                    reinterpret_cast<uint64_t *>(&deadline));
+                continue;
+            }
             return (result == THREAD_TIMED_OUT) ? EWOULDBLOCK : EINTR;
+        }
     }
     return generation == sc->sc_generation ? 0 : ENXIO;
 }
@@ -6876,12 +6904,24 @@ iwx_send_cmd(struct iwx_softc *sc, struct iwx_host_cmd *hcmd)
     IWX_WRITE(sc, IWX_HBUS_TARG_WRPTR, ring->qid << 16 | ring->cur);
     
     if (!async) {
+        bool late = false;
         clock_interval_to_deadline(1, kSecondScale,
             reinterpret_cast<uint64_t *>(&deadline));
         while (generation == sc->sc_generation &&
             (txdata->flags & IWX_TXDATA_FLAG_CMD_PENDING)) {
             int result = getMainCommandGate()->commandSleep(desc, deadline, THREAD_UNINT);
             if (result != THREAD_AWAKENED) {
+                if (result == THREAD_TIMED_OUT && generation == sc->sc_generation &&
+                    (txdata->flags & IWX_TXDATA_FLAG_CMD_PENDING) && !late) {
+                    late = true;
+                    if (iwx_handle_late_answers(sc)) {
+                        if (!(txdata->flags & IWX_TXDATA_FLAG_CMD_PENDING))
+                            iwx_count(sc, "ItlwmLateAnswers", ++sc->sc_late_answers);
+                        clock_interval_to_deadline(IWX_LATE_WAIT_MS, kMillisecondScale,
+                            reinterpret_cast<uint64_t *>(&deadline));
+                        continue;
+                    }
+                }
                 if (txdata->flags & IWX_TXDATA_FLAG_CMD_PENDING)
                     err = (result == THREAD_TIMED_OUT) ? EWOULDBLOCK : EINTR;
                 break;
@@ -11105,10 +11145,17 @@ iwx_init(struct _ifnet *ifp)
     AbsoluteTime deadline;
     clock_interval_to_deadline(1, kSecondScale,
         reinterpret_cast<uint64_t *>(&deadline));
+    int late = 0;
     while (ic->ic_state != IEEE80211_S_SCAN) {
         int result = getMainCommandGate()->commandSleep(&ic->ic_state, deadline, THREAD_UNINT);
         if (generation != sc->sc_generation)
             return ENXIO;
+        /* The task may only be waiting for the gate, as in iwx_handle_late_answers(). */
+        if (result == THREAD_TIMED_OUT && ic->ic_state != IEEE80211_S_SCAN && late++ < IWX_LATE_WAITS) {
+            clock_interval_to_deadline(IWX_LATE_WAIT_MS, kMillisecondScale,
+                reinterpret_cast<uint64_t *>(&deadline));
+            continue;
+        }
         if (result != THREAD_AWAKENED && ic->ic_state != IEEE80211_S_SCAN) {
             iwx_stop(ifp);
             return (result == THREAD_TIMED_OUT) ? EWOULDBLOCK : EINTR;
@@ -11247,6 +11294,7 @@ iwx_stop(struct _ifnet *ifp)
     getMainCommandGate()->commandWakeup(&ic->ic_state);
     
     /* Cancel scheduled tasks and let any stale tasks finish up. */
+    timeout_del(&sc->init_retry_to);
     task_del(systq, &sc->init_task);
     iwx_del_task(sc, sc->sc_nswq, &sc->newstate_task);
     iwx_del_task(sc, systq, &sc->ba_task);
@@ -14080,6 +14128,7 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
         ml_init(&rxba->entries[j].frames);
     }
     task_set(&sc->init_task, iwx_init_task, sc, "iwx_init_task");
+    timeout_set(&sc->init_retry_to, iwx_init_retry, sc);
     task_set(&sc->newstate_task, iwx_newstate_task, sc, "iwx_newstate_task");
     task_set(&sc->ba_task, iwx_ba_task, sc, "iwx_ba_task");
     task_set(&sc->mac_ctxt_task, iwx_mac_ctxt_task, sc, "iwx_mac_ctxt_task");
@@ -14114,6 +14163,7 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
     return true;
     
 fail5:
+    timeout_free(&sc->init_retry_to);
     for (i = 0; i < nitems(sc->sc_rxba_data); i++) {
         struct iwx_rxba_data *rxba = &sc->sc_rxba_data[i];
         iwx_clear_reorder_buffer(sc, rxba);
@@ -14144,6 +14194,46 @@ iwx_radiotap_attach(struct iwx_softc *sc)
     sc->sc_txtap.wt_ihdr.it_present = htole32(IWX_TX_RADIOTAP_PRESENT);
 }
 #endif
+
+void ItlIwx::
+iwx_count(struct iwx_softc *sc, const char *key, int value)
+{
+    IOLog("itlwm: %s %d\n", key, value);
+    sc->sc_pcitag->setProperty(key, value, 32);
+}
+
+/* The timer runs on the work loop, where a start cannot wait for the card. */
+void ItlIwx::
+iwx_init_retry(void *arg)
+{
+    struct iwx_softc *sc = (struct iwx_softc *)arg;
+    
+    if ((sc->sc_ic.ic_if.if_flags & (IFF_UP | IFF_RUNNING)) == IFF_UP)
+        task_add(systq, &sc->init_task);
+}
+
+/*
+ * A start failed while Wi-Fi is meant to be on. Nothing used to try again, so Wi-Fi stayed off until the laptop was
+ * restarted. Try a few more times, a few seconds apart; turning Wi-Fi off or going to sleep cancels it in iwx_stop().
+ * Returns false when it is time to give up.
+ */
+bool ItlIwx::
+iwx_schedule_init_retry(struct iwx_softc *sc, int error)
+{
+    struct _ifnet *ifp = &sc->sc_ic.ic_if;
+    
+    if (!error) {
+        sc->sc_init_retries = 0;
+        return true;
+    }
+    /* ENXIO: something else stopped or restarted the card in the meantime. */
+    if (error == ENXIO || (ifp->if_flags & (IFF_UP | IFF_RUNNING)) != IFF_UP ||
+        (sc->sc_flags & (IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL)) || sc->sc_init_retries >= IWX_INIT_RETRIES)
+        return false;
+    iwx_count(sc, "ItlwmInitRetries", ++sc->sc_init_retries);
+    timeout_add_sec(&sc->init_retry_to, IWX_INIT_RETRY_SECONDS);
+    return true;
+}
 
 void ItlIwx::
 iwx_init_task(void *arg1)
@@ -14181,7 +14271,8 @@ iwx_init_task(void *arg1)
 #ifdef AIRPORT_WCL
     {
         int error = that->iwx_init(ifp);
-        if (error && error != ENXIO && !(ifp->if_flags & IFF_RUNNING)) {
+        if (!that->iwx_schedule_init_retry(sc, error) && error != ENXIO && !(ifp->if_flags & IFF_RUNNING)) {
+            sc->sc_init_retries = 0;
             sc->sc_ic.ic_wcl_mac_reconfig = false;
             ifp->if_flags &= ~IFF_UP;
             if (sc->sc_ic.ic_event_handler)
@@ -14189,7 +14280,7 @@ iwx_init_task(void *arg1)
         }
     }
 #else
-        that->iwx_init(ifp);
+        that->iwx_schedule_init_retry(sc, that->iwx_init(ifp));
 #endif
     
     //    rw_exit(&sc->ioctl_rwl);
