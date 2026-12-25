@@ -36,6 +36,27 @@ const IOControlMethodAction ItlNetworkUserClient::sMethods[IOCTL_ID_MAX] {
     sNW_BSSID,
 };
 
+/*
+ * The least a program's buffer must hold for each request, in the order of
+ * sMethods. The handlers use it as the whole structure, in either direction.
+ * 0: the handler does not touch the buffer.
+ */
+static const size_t requestSizes[IOCTL_ID_MAX] = {
+    sizeof(struct ioctl_driver_info),
+    sizeof(struct ioctl_sta_info),
+    sizeof(struct ioctl_power),
+    sizeof(struct ioctl_state),
+    sizeof(struct ioctl_nw_id),
+    0,
+    sizeof(struct ioctl_associate),
+    sizeof(struct ioctl_disassociate),
+    sizeof(struct ioctl_join),
+    0,
+    sizeof(struct ioctl_network_info),
+    0,
+    sizeof(struct ioctl_nw_bssid),
+};
+
 bool ItlNetworkUserClient::initWithTask(task_t owningTask, void *securityID, UInt32 type, OSDictionary *properties)
 {
     fTask = owningTask;
@@ -90,6 +111,9 @@ IOReturn ItlNetworkUserClient::externalMethod(uint32_t selector, IOExternalMetho
     void *data = isSet ? (void *)arguments->structureInput : (void *)arguments->structureOutput;
     if (!data) {
         return kIOReturnError;
+    }
+    if ((isSet ? arguments->structureInputSize : arguments->structureOutputSize) < requestSizes[selector]) {
+        return kIOReturnBadArgument;
     }
     /*
      * The handlers read and change the node tree and the 802.11 state, which
@@ -337,6 +361,9 @@ sASSOCIATE(OSObject* target, void* data, bool isSet)
 {
     ItlNetworkUserClient *that = OSDynamicCast(ItlNetworkUserClient, target);
     struct ioctl_associate *as = (struct ioctl_associate *)data;
+    /* The password is read up to its terminating zero. */
+    if (!isSet || strnlen(as->wpa_key.key, sizeof(as->wpa_key.key)) == sizeof(as->wpa_key.key))
+        return kIOReturnBadArgument;
     that->fDriver->associateSSID(as->nwid.nwid, as->wpa_key.key);
     return kIOReturnSuccess;
 }
@@ -346,6 +373,8 @@ sDISASSOCIATE(OSObject* target, void* data, bool isSet)
 {
     ItlNetworkUserClient *that = OSDynamicCast(ItlNetworkUserClient, target);
     struct ioctl_disassociate *dis = (struct ioctl_disassociate *)data;
+    if (!isSet)
+        return kIOReturnBadArgument;
     struct ieee80211com *ic = that->fDriver->fHalService->get80211Controller();
     if (ic->ic_state > IEEE80211_S_AUTH && ic->ic_bss != NULL)
         IEEE80211_SEND_MGMT(ic, ic->ic_bss, IEEE80211_FC0_SUBTYPE_DEAUTH, IEEE80211_REASON_AUTH_LEAVE);
@@ -363,6 +392,9 @@ sJOIN(OSObject* target, void* data, bool isSet)
 {
     ItlNetworkUserClient *that = OSDynamicCast(ItlNetworkUserClient, target);
     struct ioctl_join *join = (struct ioctl_join *)data;
+    /* The password is read up to its terminating zero. */
+    if (!isSet || strnlen(join->wpa_key.key, sizeof(join->wpa_key.key)) == sizeof(join->wpa_key.key))
+        return kIOReturnBadArgument;
     that->fDriver->joinSSID(join->nwid.nwid, join->wpa_key.key);
     return kIOReturnSuccess;
 }
