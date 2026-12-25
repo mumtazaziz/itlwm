@@ -9361,6 +9361,46 @@ iwx_scan_abort(struct iwx_softc *sc)
     return err;
 }
 
+/*
+ * End the running foreground pass early. The scanning flag stays set: the firmware answers with its usual
+ * completion message, and iwx_endscan() then joins the chosen network or starts the next pass.
+ */
+int ItlIwx::
+iwx_scan_cut(struct ieee80211com *ic)
+{
+    struct iwx_softc *sc = (struct iwx_softc *)IC2IFP(ic)->if_softc;
+    ItlIwx *that = container_of(sc, ItlIwx, com);
+    struct iwx_umac_scan_abort cmd = { 0 };
+    int err;
+    
+    if (ic->ic_state != IEEE80211_S_SCAN ||
+        (sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN | IWX_FLAG_SHUTDOWN)) != IWX_FLAG_SCANNING)
+        return ENOENT;
+    if (sc->sc_scan_cut) {
+        uint64_t now, elapsed;
+        clock_get_uptime(&now);
+        absolutetime_to_nanoseconds(now - sc->sc_scan_cut_time, &elapsed);
+        if (elapsed < 2 * NSEC_PER_SEC)
+            return 0;
+        /* No completion: without a restart this pass would never end and Wi-Fi would stay down. */
+        XYLog("%s: the firmware did not end the scan, restarting it\n", DEVNAME(sc));
+        sc->sc_scan_cut = false;
+        sc->sc_scan_cut_bad = true;
+        task_add(systq, &sc->init_task);
+        return EIO;
+    }
+    if (!sc->sc_scan_cut_ready || sc->sc_scan_cut_bad)
+        return EOPNOTSUPP;
+    err = that->iwx_send_cmd_pdu(sc, IWX_WIDE_ID(IWX_LONG_GROUP, IWX_SCAN_ABORT_UMAC),
+                                 IWX_CMD_ASYNC, sizeof(cmd), &cmd);
+    XYLog("%s: err=%d\n", __FUNCTION__, err);
+    if (err == 0) {
+        sc->sc_scan_cut = true;
+        clock_get_uptime(&sc->sc_scan_cut_time);
+    }
+    return err;
+}
+
 int ItlIwx::
 iwx_enable_mgmt_queue(struct iwx_softc *sc)
 {
@@ -10623,6 +10663,8 @@ iwx_endscan(struct iwx_softc *sc)
         return;
     
     sc->sc_flags &= ~(IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN);
+    sc->sc_scan_cut = false;
+    sc->sc_scan_cut_ready = true;
     ieee80211_end_scan(&ic->ic_if);
 }
 
@@ -11308,6 +11350,7 @@ iwx_stop(struct _ifnet *ifp)
     }
     
     sc->sc_flags &= ~(IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN);
+    sc->sc_scan_cut = sc->sc_scan_cut_ready = false;
     sc->sc_flags &= ~IWX_FLAG_MAC_ACTIVE;
     sc->sc_flags &= ~IWX_FLAG_BINDING_ACTIVE;
     sc->sc_flags &= ~IWX_FLAG_STA_ACTIVE;
@@ -12311,6 +12354,8 @@ iwx_intr(OSObject *object, IOInterruptEventSource* sender, int count)
 #endif
         
         XYLog("%s: fatal firmware error\n", DEVNAME(sc));
+        if (sc->sc_scan_cut)
+            sc->sc_scan_cut_bad = true;
         if ((sc->sc_flags & IWX_FLAG_SHUTDOWN) == 0)
             task_add(systq, &sc->init_task);
         rv = 1;
@@ -12423,6 +12468,8 @@ iwx_intr_msix(OSObject *object, IOInterruptEventSource* sender, int count)
 #endif
         
         XYLog("%s: fatal firmware error\n", DEVNAME(sc));
+        if (sc->sc_scan_cut)
+            sc->sc_scan_cut_bad = true;
         if ((sc->sc_flags & IWX_FLAG_SHUTDOWN) == 0)
             task_add(systq, &sc->init_task);
         return 1;
@@ -14116,6 +14163,7 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
     
     ic->ic_node_alloc = iwx_node_alloc;
     ic->ic_bgscan_start = iwx_bgscan;
+    ic->ic_scan_cut = iwx_scan_cut;
     ic->ic_set_key = iwx_set_key;
     ic->ic_delete_key = iwx_delete_key;
     
