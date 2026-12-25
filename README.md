@@ -1,21 +1,23 @@
-## 该项目目的仅为为各路开发者提供macOS Sequoia和Tahoe的原生WCL接口，截至目前我的目的已达到，请用户转至此项目的下游项目，如ForbiddenItlwm以获得持续更新。
-
-## 高三生活忙碌，我将会把精力投入下一个项目的奠基和开创
-
-## 未来见
-
-## The purpose of this project is only to provide the native WCL interface of macOS Sequoia and Tahoe for developers. So far, my purpose has been achieved. Please transfer users to the downstream projects of this project, such as ForbiddenItlwm, to get continuous updates.
-
-## The senior year of high school is busy, and I will devote my energy to laying the foundation and creation of the next project.
-
-## See you in the future
-----
-
-
-[![Version](https://img.shields.io/github/v/tag/laobamac/itlwm?style=flat&label=Downloads)](https://github.com/laobamac/itlwm/releases)
 # itlwm
 
 **An Intel Wi-Fi Adapter Kernel Extension for macOS, based on the OpenBSD Project.**
+
+This is a personal fork of [OpenIntelWireless/itlwm](https://github.com/OpenIntelWireless/itlwm), updated to
+[laobamac/itlwm](https://github.com/laobamac/itlwm), which added native Wi-Fi for macOS Sequoia and Tahoe and is no
+longer developed. It is tested on one laptop: a ThinkPad X1 Yoga with an Intel AX201, on macOS Tahoe 26.7.3. For a
+version with regular updates and more features, see [ForbiddenItlwm](https://github.com/retropineaple/ForbiddenItlwm).
+
+There are two drivers. Use only one of them at a time:
+
+- **`AirportItlwm.kext`** works with the macOS Wi-Fi menu. There is one version for Sequoia and one for Tahoe.
+- **`itlwm.kext`** appears as an Ethernet connection and needs [HeliPort](https://github.com/OpenIntelWireless/HeliPort)
+  to choose a network.
+
+> **Memory protection (VT-d):** `itlwm.kext` does not map its memory for the card, so it probably does not work while
+> macOS uses VT-d. This has not been tested. `AirportItlwm.kext` maps its memory, and the Tahoe version works with VT-d
+> on.
+
+There are no ready-made downloads here. Build the driver as described below.
 
 ## Documentation
 
@@ -28,7 +30,7 @@ We highly recommend exploring our documentation before using this Kernel Extensi
 ## AirportItlwm on macOS Sequoia
 
 The `AirportItlwm-Sequoia` target supports macOS Sequoia 15.2 and later on x86_64
-through the native Wi-Fi interface. It has been tested on macOS 15.8 (24H23).
+through the native Wi-Fi interface. laobamac tested it on macOS 15.8 (24H23); this fork has only built it.
 Sequoia and Tahoe use separate ABI headers and build products.
 
 With the same MacKernelSDK checkout described below:
@@ -44,9 +46,6 @@ with `itlwm_he=1`, and the Tahoe feature limitations below also apply to Sequoia
 
 ## AirportItlwm on macOS 26
 
-
-
-
 This fork supports macOS Tahoe 26.x (x86_64) through the native Wi-Fi interface,
 including scanning, connecting, network switching, and private Wi-Fi addresses.
 
@@ -57,9 +56,6 @@ including scanning, connecting, network switching, and private Wi-Fi addresses.
 - Device support follows the upstream hardware table; Tahoe compatibility still
   requires validation on each adapter.
 
-Download Sequoia or Tahoe **Release** and **Debug** builds from [this fork's Releases](https://github.com/laobamac/itlwm/releases).
-CI builds both systems and updates the alpha release after all builds pass on `main`.
-
 To build locally, install Xcode and Python 3, and check out MacKernelSDK commit
 `3f750085caa17ec3a7880f11c11bf4f48cd6a164` in `MacKernelSDK/`:
 
@@ -67,6 +63,8 @@ To build locally, install Xcode and Python 3, and check out MacKernelSDK commit
 xcodebuild -project itlwm.xcodeproj -scheme AirportItlwm-Tahoe \
   -configuration Release ARCHS=x86_64 CODE_SIGNING_ALLOWED=NO build
 ```
+
+For `itlwm.kext`, use the scheme `itlwm` and add `MACOSX_DEPLOYMENT_TARGET=12.0`.
 
 ## Questions and Issues
 
