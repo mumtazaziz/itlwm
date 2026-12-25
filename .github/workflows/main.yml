@@ -65,9 +65,51 @@ jobs:
           name: build-logs-${{ matrix.platform }}-${{ matrix.configuration }}
           path: logs
 
+  itlwm:
+    name: itlwm (${{ matrix.configuration }})
+    runs-on: macos-15-intel
+    strategy:
+      fail-fast: false
+      matrix:
+        configuration: [Debug, Release]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install MacKernelSDK
+        uses: actions/checkout@v4
+        with:
+          repository: acidanthera/MacKernelSDK
+          ref: 3f750085caa17ec3a7880f11c11bf4f48cd6a164
+          path: MacKernelSDK
+      - name: Build itlwm
+        env:
+          CONFIGURATION: ${{ matrix.configuration }}
+        run: |
+          set -euo pipefail
+          mkdir -p logs
+          xcodebuild -project itlwm.xcodeproj -scheme itlwm \
+            -configuration "$CONFIGURATION" -jobs 3 ARCHS=x86_64 \
+            MACOSX_DEPLOYMENT_TARGET=12.0 \
+            SYMROOT="$PWD/build/products" OBJROOT="$PWD/build/obj" \
+            CODE_SIGNING_ALLOWED=NO GIT_COMMIT="_$(git rev-parse --short HEAD)" \
+            build > logs/itlwm.log 2>&1 || { tail -100 logs/itlwm.log; exit 1; }
+          test -s "build/products/$CONFIGURATION/itlwm.kext/Contents/MacOS/itlwm"
+          mkdir -p artifacts
+          ditto -c -k --keepParent "build/products/$CONFIGURATION/itlwm.kext" \
+            "artifacts/itlwm-$CONFIGURATION-$(git rev-parse --short HEAD).zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: itlwm-${{ matrix.configuration }}
+          path: artifacts/itlwm-*.zip
+          if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: build-logs-itlwm-${{ matrix.configuration }}
+          path: logs
+
   prerelease:
     name: Publish development build
-    needs: build
+    needs: [build, itlwm]
     if: github.ref == 'refs/heads/main' && (github.event_name == 'push' || github.event_name == 'workflow_dispatch')
     runs-on: ubuntu-latest
     permissions:
