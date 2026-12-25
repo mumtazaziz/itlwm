@@ -1030,6 +1030,20 @@ getCARD_CAPABILITIES(OSObject *object,
     // WCL uses this capability together with the BSS HE IE for PHY reporting.
     if (caps & IEEE80211_C_HE)
         cd->capabilities[17] |= 0x80;
+    /*
+     * Apple80211Associate2 filters SAE candidates using both the MFP and SAE
+     * capability bits.  Advertise SAE only when the -itlwmwpa3 boot argument
+     * enabled it, so WCL never offers a WPA3 join otherwise.
+     */
+    if (fHalService->get80211Controller()->ic_wpa3) {
+        cd->capabilities[6] |= 0x01;
+        /*
+         * WCL also checks capability byte 9 bit 3 before it allows an SAE
+         * join; without it airportd rejects the request with -3900 before
+         * the driver ever sees it.
+         */
+        cd->capabilities[9] |= 0x08;
+    }
 #else
     cd->capabilities[2] = 0xFF; // BURST, WME, SHORT_GI_40MHZ, SHORT_GI_20MHZ, WOW, TSN, ?, ?
     cd->capabilities[3] = 0x2B;

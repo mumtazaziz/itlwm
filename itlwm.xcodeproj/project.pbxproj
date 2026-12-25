@@ -40,6 +40,8 @@
 		024A083B23FCBC6C009FBA6C /* arc4.h in Headers */ = {isa = PBXBuildFile; fileRef = 024A07D623FCBC6C009FBA6C /* arc4.h */; };
 		024A083C23FCBC6C009FBA6C /* chachapoly.h in Headers */ = {isa = PBXBuildFile; fileRef = 024A07D723FCBC6C009FBA6C /* chachapoly.h */; };
 		024A083D23FCBC6C009FBA6C /* sha1.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07D823FCBC6C009FBA6C /* sha1.c */; };
+		5AE300000000000000000001 /* ec_p256_m31.c in Sources */ = {isa = PBXBuildFile; fileRef = 5AE300000000000000000002 /* ec_p256_m31.c */; };
+		5AE200000000000000000001 /* i31.c in Sources */ = {isa = PBXBuildFile; fileRef = 5AE200000000000000000002 /* i31.c */; };
 		024A083E23FCBC6C009FBA6C /* sk.h in Headers */ = {isa = PBXBuildFile; fileRef = 024A07D923FCBC6C009FBA6C /* sk.h */; };
 		024A083F23FCBC6C009FBA6C /* castsb.h in Headers */ = {isa = PBXBuildFile; fileRef = 024A07DA23FCBC6C009FBA6C /* castsb.h */; };
 		024A084023FCBC6C009FBA6C /* rmd160.h in Headers */ = {isa = PBXBuildFile; fileRef = 024A07DB23FCBC6C009FBA6C /* rmd160.h */; };
@@ -111,6 +113,7 @@
 		35CBE67C251CB89700435CBC /* timeout.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3724080319007A9422 /* timeout.c */; };
 		35CBE67D251CB89700435CBC /* ieee80211_mira.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3924080319007A9422 /* ieee80211_mira.c */; };
 		35CBE67E251CB89700435CBC /* ieee80211_crypto_bip.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3B24080319007A9422 /* ieee80211_crypto_bip.c */; };
+		5AE100000000000000000001 /* ieee80211_sae.c in Sources */ = {isa = PBXBuildFile; fileRef = 5AE100000000000000000002 /* ieee80211_sae.c */; };
 		35CBE67F251CB89700435CBC /* ieee80211_crypto_tkip.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3C24080319007A9422 /* ieee80211_crypto_tkip.c */; };
 		35CBE680251CB89700435CBC /* ieee80211_crypto_ccmp.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3D24080319007A9422 /* ieee80211_crypto_ccmp.c */; };
 		35CBE681251CB89700435CBC /* ieee80211_crypto_wep.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC462408031A007A9422 /* ieee80211_crypto_wep.c */; };
@@ -132,6 +135,8 @@
 		35CBE691251CB89700435CBC /* cast.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07CF23FCBC6C009FBA6C /* cast.c */; };
 		35CBE692251CB89700435CBC /* michael.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07D123FCBC6C009FBA6C /* michael.c */; };
 		35CBE693251CB89700435CBC /* sha1.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07D823FCBC6C009FBA6C /* sha1.c */; };
+		5AE300000000000000000003 /* ec_p256_m31.c in Sources */ = {isa = PBXBuildFile; fileRef = 5AE300000000000000000002 /* ec_p256_m31.c */; };
+		5AE200000000000000000003 /* i31.c in Sources */ = {isa = PBXBuildFile; fileRef = 5AE200000000000000000002 /* i31.c */; };
 		35CBE694251CB89700435CBC /* cmac.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07DD23FCBC6C009FBA6C /* cmac.c */; };
 		35CBE695251CB89700435CBC /* ecb_enc.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07E423FCBC6C009FBA6C /* ecb_enc.c */; };
 		35CBE696251CB89700435CBC /* chachapoly.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07E923FCBC6C009FBA6C /* chachapoly.c */; };
@@ -185,6 +190,7 @@
 		35CBE6E6251CB8BF00435CBC /* timeout.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3724080319007A9422 /* timeout.c */; };
 		35CBE6E7251CB8BF00435CBC /* ieee80211_mira.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3924080319007A9422 /* ieee80211_mira.c */; };
 		35CBE6E8251CB8BF00435CBC /* ieee80211_crypto_bip.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3B24080319007A9422 /* ieee80211_crypto_bip.c */; };
+		5AE100000000000000000003 /* ieee80211_sae.c in Sources */ = {isa = PBXBuildFile; fileRef = 5AE100000000000000000002 /* ieee80211_sae.c */; };
 		35CBE6E9251CB8BF00435CBC /* ieee80211_crypto_tkip.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3C24080319007A9422 /* ieee80211_crypto_tkip.c */; };
 		35CBE6EA251CB8BF00435CBC /* ieee80211_crypto_ccmp.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3D24080319007A9422 /* ieee80211_crypto_ccmp.c */; };
 		35CBE6EB251CB8BF00435CBC /* ieee80211_crypto_wep.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC462408031A007A9422 /* ieee80211_crypto_wep.c */; };
@@ -206,6 +212,8 @@
 		35CBE6FB251CB8BF00435CBC /* cast.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07CF23FCBC6C009FBA6C /* cast.c */; };
 		35CBE6FC251CB8BF00435CBC /* michael.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07D123FCBC6C009FBA6C /* michael.c */; };
 		35CBE6FD251CB8BF00435CBC /* sha1.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07D823FCBC6C009FBA6C /* sha1.c */; };
+		5AE300000000000000000004 /* ec_p256_m31.c in Sources */ = {isa = PBXBuildFile; fileRef = 5AE300000000000000000002 /* ec_p256_m31.c */; };
+		5AE200000000000000000004 /* i31.c in Sources */ = {isa = PBXBuildFile; fileRef = 5AE200000000000000000002 /* i31.c */; };
 		35CBE6FE251CB8BF00435CBC /* cmac.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07DD23FCBC6C009FBA6C /* cmac.c */; };
 		35CBE6FF251CB8BF00435CBC /* ecb_enc.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07E423FCBC6C009FBA6C /* ecb_enc.c */; };
 		35CBE700251CB8BF00435CBC /* chachapoly.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07E923FCBC6C009FBA6C /* chachapoly.c */; };
@@ -259,6 +267,7 @@
 		35CBE751251CB8CA00435CBC /* timeout.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3724080319007A9422 /* timeout.c */; };
 		35CBE752251CB8CA00435CBC /* ieee80211_mira.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3924080319007A9422 /* ieee80211_mira.c */; };
 		35CBE753251CB8CA00435CBC /* ieee80211_crypto_bip.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3B24080319007A9422 /* ieee80211_crypto_bip.c */; };
+		5AE100000000000000000004 /* ieee80211_sae.c in Sources */ = {isa = PBXBuildFile; fileRef = 5AE100000000000000000002 /* ieee80211_sae.c */; };
 		35CBE754251CB8CA00435CBC /* ieee80211_crypto_tkip.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3C24080319007A9422 /* ieee80211_crypto_tkip.c */; };
 		35CBE755251CB8CA00435CBC /* ieee80211_crypto_ccmp.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3D24080319007A9422 /* ieee80211_crypto_ccmp.c */; };
 		35CBE756251CB8CA00435CBC /* ieee80211_crypto_wep.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC462408031A007A9422 /* ieee80211_crypto_wep.c */; };
@@ -280,6 +289,8 @@
 		35CBE766251CB8CA00435CBC /* cast.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07CF23FCBC6C009FBA6C /* cast.c */; };
 		35CBE767251CB8CA00435CBC /* michael.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07D123FCBC6C009FBA6C /* michael.c */; };
 		35CBE768251CB8CA00435CBC /* sha1.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07D823FCBC6C009FBA6C /* sha1.c */; };
+		5AE300000000000000000005 /* ec_p256_m31.c in Sources */ = {isa = PBXBuildFile; fileRef = 5AE300000000000000000002 /* ec_p256_m31.c */; };
+		5AE200000000000000000005 /* i31.c in Sources */ = {isa = PBXBuildFile; fileRef = 5AE200000000000000000002 /* i31.c */; };
 		35CBE769251CB8CA00435CBC /* cmac.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07DD23FCBC6C009FBA6C /* cmac.c */; };
 		35CBE76A251CB8CA00435CBC /* ecb_enc.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07E423FCBC6C009FBA6C /* ecb_enc.c */; };
 		35CBE76B251CB8CA00435CBC /* chachapoly.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07E923FCBC6C009FBA6C /* chachapoly.c */; };
@@ -470,6 +481,7 @@
 		F897ECD7266EFF93005EE8F7 /* timeout.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3724080319007A9422 /* timeout.c */; };
 		F897ECD8266EFF93005EE8F7 /* ieee80211_mira.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3924080319007A9422 /* ieee80211_mira.c */; };
 		F897ECD9266EFF93005EE8F7 /* ieee80211_crypto_bip.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3B24080319007A9422 /* ieee80211_crypto_bip.c */; };
+		5AE100000000000000000005 /* ieee80211_sae.c in Sources */ = {isa = PBXBuildFile; fileRef = 5AE100000000000000000002 /* ieee80211_sae.c */; };
 		F897ECDA266EFF93005EE8F7 /* ieee80211_crypto_tkip.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3C24080319007A9422 /* ieee80211_crypto_tkip.c */; };
 		F897ECDB266EFF93005EE8F7 /* ieee80211_crypto_ccmp.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3D24080319007A9422 /* ieee80211_crypto_ccmp.c */; };
 		F897ECDC266EFF93005EE8F7 /* ieee80211_crypto_wep.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC462408031A007A9422 /* ieee80211_crypto_wep.c */; };
@@ -491,6 +503,8 @@
 		F897ECEC266EFF93005EE8F7 /* cast.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07CF23FCBC6C009FBA6C /* cast.c */; };
 		F897ECED266EFF93005EE8F7 /* michael.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07D123FCBC6C009FBA6C /* michael.c */; };
 		F897ECEE266EFF93005EE8F7 /* sha1.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07D823FCBC6C009FBA6C /* sha1.c */; };
+		5AE300000000000000000006 /* ec_p256_m31.c in Sources */ = {isa = PBXBuildFile; fileRef = 5AE300000000000000000002 /* ec_p256_m31.c */; };
+		5AE200000000000000000006 /* i31.c in Sources */ = {isa = PBXBuildFile; fileRef = 5AE200000000000000000002 /* i31.c */; };
 		F897ECEF266EFF93005EE8F7 /* cmac.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07DD23FCBC6C009FBA6C /* cmac.c */; };
 		F897ECF0266EFF93005EE8F7 /* ecb_enc.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07E423FCBC6C009FBA6C /* ecb_enc.c */; };
 		F897ECF1266EFF93005EE8F7 /* chachapoly.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07E923FCBC6C009FBA6C /* chachapoly.c */; };
@@ -562,6 +576,7 @@
 		F89B6BFB250231E3000F77FF /* timeout.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3724080319007A9422 /* timeout.c */; };
 		F89B6BFC250231E3000F77FF /* ieee80211_mira.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3924080319007A9422 /* ieee80211_mira.c */; };
 		F89B6BFD250231E3000F77FF /* ieee80211_crypto_bip.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3B24080319007A9422 /* ieee80211_crypto_bip.c */; };
+		5AE100000000000000000006 /* ieee80211_sae.c in Sources */ = {isa = PBXBuildFile; fileRef = 5AE100000000000000000002 /* ieee80211_sae.c */; };
 		F89B6BFE250231E3000F77FF /* ieee80211_crypto_tkip.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3C24080319007A9422 /* ieee80211_crypto_tkip.c */; };
 		F89B6BFF250231E3000F77FF /* ieee80211_crypto_ccmp.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3D24080319007A9422 /* ieee80211_crypto_ccmp.c */; };
 		F89B6C00250231E3000F77FF /* ieee80211_crypto_wep.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC462408031A007A9422 /* ieee80211_crypto_wep.c */; };
@@ -583,6 +598,8 @@
 		F89B6C10250231E4000F77FF /* cast.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07CF23FCBC6C009FBA6C /* cast.c */; };
 		F89B6C11250231E4000F77FF /* michael.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07D123FCBC6C009FBA6C /* michael.c */; };
 		F89B6C12250231E4000F77FF /* sha1.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07D823FCBC6C009FBA6C /* sha1.c */; };
+		5AE300000000000000000007 /* ec_p256_m31.c in Sources */ = {isa = PBXBuildFile; fileRef = 5AE300000000000000000002 /* ec_p256_m31.c */; };
+		5AE200000000000000000007 /* i31.c in Sources */ = {isa = PBXBuildFile; fileRef = 5AE200000000000000000002 /* i31.c */; };
 		F89B6C13250231E4000F77FF /* cmac.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07DD23FCBC6C009FBA6C /* cmac.c */; };
 		F89B6C14250231E4000F77FF /* ecb_enc.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07E423FCBC6C009FBA6C /* ecb_enc.c */; };
 		F89B6C15250231E4000F77FF /* chachapoly.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07E923FCBC6C009FBA6C /* chachapoly.c */; };
@@ -645,6 +662,7 @@
 		F8AE6516285471560085B4CF /* timeout.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3724080319007A9422 /* timeout.c */; };
 		F8AE6517285471560085B4CF /* ieee80211_mira.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3924080319007A9422 /* ieee80211_mira.c */; };
 		F8AE6518285471560085B4CF /* ieee80211_crypto_bip.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3B24080319007A9422 /* ieee80211_crypto_bip.c */; };
+		5AE100000000000000000007 /* ieee80211_sae.c in Sources */ = {isa = PBXBuildFile; fileRef = 5AE100000000000000000002 /* ieee80211_sae.c */; };
 		F8AE6519285471560085B4CF /* ieee80211_crypto_tkip.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3C24080319007A9422 /* ieee80211_crypto_tkip.c */; };
 		F8AE651A285471560085B4CF /* ieee80211_crypto_ccmp.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3D24080319007A9422 /* ieee80211_crypto_ccmp.c */; };
 		F8AE651B285471560085B4CF /* ieee80211_crypto_wep.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC462408031A007A9422 /* ieee80211_crypto_wep.c */; };
@@ -666,6 +684,8 @@
 		F8AE652B285471560085B4CF /* cast.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07CF23FCBC6C009FBA6C /* cast.c */; };
 		F8AE652C285471560085B4CF /* michael.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07D123FCBC6C009FBA6C /* michael.c */; };
 		F8AE652D285471560085B4CF /* sha1.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07D823FCBC6C009FBA6C /* sha1.c */; };
+		5AE300000000000000000008 /* ec_p256_m31.c in Sources */ = {isa = PBXBuildFile; fileRef = 5AE300000000000000000002 /* ec_p256_m31.c */; };
+		5AE200000000000000000008 /* i31.c in Sources */ = {isa = PBXBuildFile; fileRef = 5AE200000000000000000002 /* i31.c */; };
 		F8AE652E285471560085B4CF /* cmac.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07DD23FCBC6C009FBA6C /* cmac.c */; };
 		F8AE652F285471560085B4CF /* ecb_enc.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07E423FCBC6C009FBA6C /* ecb_enc.c */; };
 		F8AE6530285471560085B4CF /* chachapoly.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07E923FCBC6C009FBA6C /* chachapoly.c */; };
@@ -734,6 +754,7 @@
 		F8B210C72A2EC2680043ECBD /* timeout.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3724080319007A9422 /* timeout.c */; };
 		F8B210C82A2EC2680043ECBD /* ieee80211_mira.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3924080319007A9422 /* ieee80211_mira.c */; };
 		F8B210C92A2EC2680043ECBD /* ieee80211_crypto_bip.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3B24080319007A9422 /* ieee80211_crypto_bip.c */; };
+		5AE100000000000000000008 /* ieee80211_sae.c in Sources */ = {isa = PBXBuildFile; fileRef = 5AE100000000000000000002 /* ieee80211_sae.c */; };
 		F8B210CA2A2EC2680043ECBD /* ieee80211_crypto_tkip.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3C24080319007A9422 /* ieee80211_crypto_tkip.c */; };
 		F8B210CB2A2EC2680043ECBD /* ieee80211_crypto_ccmp.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3D24080319007A9422 /* ieee80211_crypto_ccmp.c */; };
 		F8B210CC2A2EC2680043ECBD /* ieee80211_crypto_wep.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC462408031A007A9422 /* ieee80211_crypto_wep.c */; };
@@ -755,6 +776,8 @@
 		F8B210DC2A2EC2680043ECBD /* cast.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07CF23FCBC6C009FBA6C /* cast.c */; };
 		F8B210DD2A2EC2680043ECBD /* michael.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07D123FCBC6C009FBA6C /* michael.c */; };
 		F8B210DE2A2EC2680043ECBD /* sha1.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07D823FCBC6C009FBA6C /* sha1.c */; };
+		5AE300000000000000000009 /* ec_p256_m31.c in Sources */ = {isa = PBXBuildFile; fileRef = 5AE300000000000000000002 /* ec_p256_m31.c */; };
+		5AE200000000000000000009 /* i31.c in Sources */ = {isa = PBXBuildFile; fileRef = 5AE200000000000000000002 /* i31.c */; };
 		F8B210DF2A2EC2680043ECBD /* cmac.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07DD23FCBC6C009FBA6C /* cmac.c */; };
 		F8B210E02A2EC2680043ECBD /* ecb_enc.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07E423FCBC6C009FBA6C /* ecb_enc.c */; };
 		F8B210E12A2EC2680043ECBD /* chachapoly.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07E923FCBC6C009FBA6C /* chachapoly.c */; };
@@ -802,6 +825,7 @@
 		F8C2EC592408031A007A9422 /* ieee80211_mira.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3924080319007A9422 /* ieee80211_mira.c */; };
 		F8C2EC5A2408031A007A9422 /* ieee80211_crypto.h in Headers */ = {isa = PBXBuildFile; fileRef = F8C2EC3A24080319007A9422 /* ieee80211_crypto.h */; };
 		F8C2EC5B2408031A007A9422 /* ieee80211_crypto_bip.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3B24080319007A9422 /* ieee80211_crypto_bip.c */; };
+		5AE100000000000000000009 /* ieee80211_sae.c in Sources */ = {isa = PBXBuildFile; fileRef = 5AE100000000000000000002 /* ieee80211_sae.c */; };
 		F8C2EC5C2408031A007A9422 /* ieee80211_crypto_tkip.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3C24080319007A9422 /* ieee80211_crypto_tkip.c */; };
 		F8C2EC5D2408031A007A9422 /* ieee80211_crypto_ccmp.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3D24080319007A9422 /* ieee80211_crypto_ccmp.c */; };
 		F8C2EC5E2408031A007A9422 /* ieee80211_pae_input.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3E24080319007A9422 /* ieee80211_pae_input.c */; };
@@ -898,6 +922,7 @@
 		F8D94CB12B9ABFE20081A3C4 /* timeout.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3724080319007A9422 /* timeout.c */; };
 		F8D94CB22B9ABFE20081A3C4 /* ieee80211_mira.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3924080319007A9422 /* ieee80211_mira.c */; };
 		F8D94CB32B9ABFE20081A3C4 /* ieee80211_crypto_bip.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3B24080319007A9422 /* ieee80211_crypto_bip.c */; };
+		5AE10000000000000000000A /* ieee80211_sae.c in Sources */ = {isa = PBXBuildFile; fileRef = 5AE100000000000000000002 /* ieee80211_sae.c */; };
 		F8D94CB42B9ABFE20081A3C4 /* ieee80211_crypto_tkip.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3C24080319007A9422 /* ieee80211_crypto_tkip.c */; };
 		F8D94CB52B9ABFE20081A3C4 /* ieee80211_crypto_ccmp.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC3D24080319007A9422 /* ieee80211_crypto_ccmp.c */; };
 		F8D94CB62B9ABFE20081A3C4 /* ieee80211_crypto_wep.c in Sources */ = {isa = PBXBuildFile; fileRef = F8C2EC462408031A007A9422 /* ieee80211_crypto_wep.c */; };
@@ -920,6 +945,8 @@
 		F8D94CC72B9ABFE20081A3C4 /* michael.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07D123FCBC6C009FBA6C /* michael.c */; };
 		F8D94CC82B9ABFE20081A3C4 /* arp.c in Sources */ = {isa = PBXBuildFile; fileRef = A5A0C5232A501E6800EF9328 /* arp.c */; };
 		F8D94CC92B9ABFE20081A3C4 /* sha1.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07D823FCBC6C009FBA6C /* sha1.c */; };
+		5AE30000000000000000000A /* ec_p256_m31.c in Sources */ = {isa = PBXBuildFile; fileRef = 5AE300000000000000000002 /* ec_p256_m31.c */; };
+		5AE20000000000000000000A /* i31.c in Sources */ = {isa = PBXBuildFile; fileRef = 5AE200000000000000000002 /* i31.c */; };
 		F8D94CCA2B9ABFE20081A3C4 /* cmac.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07DD23FCBC6C009FBA6C /* cmac.c */; };
 		F8D94CCB2B9ABFE20081A3C4 /* ecb_enc.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07E423FCBC6C009FBA6C /* ecb_enc.c */; };
 		F8D94CCC2B9ABFE20081A3C4 /* chachapoly.c in Sources */ = {isa = PBXBuildFile; fileRef = 024A07E923FCBC6C009FBA6C /* chachapoly.c */; };
@@ -1084,6 +1111,8 @@
 		024A07D623FCBC6C009FBA6C /* arc4.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = arc4.h; sourceTree = "<group>"; };
 		024A07D723FCBC6C009FBA6C /* chachapoly.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = chachapoly.h; sourceTree = "<group>"; };
 		024A07D823FCBC6C009FBA6C /* sha1.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = sha1.c; sourceTree = "<group>"; };
+		5AE300000000000000000002 /* ec_p256_m31.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = ec_p256_m31.c; sourceTree = "<group>"; };
+		5AE200000000000000000002 /* i31.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = i31.c; sourceTree = "<group>"; };
 		024A07D923FCBC6C009FBA6C /* sk.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = sk.h; sourceTree = "<group>"; };
 		024A07DA23FCBC6C009FBA6C /* castsb.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = castsb.h; sourceTree = "<group>"; };
 		024A07DB23FCBC6C009FBA6C /* rmd160.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = rmd160.h; sourceTree = "<group>"; };
@@ -1227,6 +1256,7 @@
 		F8C2EC3924080319007A9422 /* ieee80211_mira.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = ieee80211_mira.c; sourceTree = "<group>"; };
 		F8C2EC3A24080319007A9422 /* ieee80211_crypto.h */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.h; path = ieee80211_crypto.h; sourceTree = "<group>"; };
 		F8C2EC3B24080319007A9422 /* ieee80211_crypto_bip.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = ieee80211_crypto_bip.c; sourceTree = "<group>"; };
+		5AE100000000000000000002 /* ieee80211_sae.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = ieee80211_sae.c; sourceTree = "<group>"; };
 		F8C2EC3C24080319007A9422 /* ieee80211_crypto_tkip.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = ieee80211_crypto_tkip.c; sourceTree = "<group>"; };
 		F8C2EC3D24080319007A9422 /* ieee80211_crypto_ccmp.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = ieee80211_crypto_ccmp.c; sourceTree = "<group>"; };
 		F8C2EC3E24080319007A9422 /* ieee80211_pae_input.c */ = {isa = PBXFileReference; fileEncoding = 4; lastKnownFileType = sourcecode.c.c; path = ieee80211_pae_input.c; sourceTree = "<group>"; };
@@ -1518,6 +1548,8 @@
 				024A07D623FCBC6C009FBA6C /* arc4.h */,
 				024A07D723FCBC6C009FBA6C /* chachapoly.h */,
 				024A07D823FCBC6C009FBA6C /* sha1.c */,
+				5AE300000000000000000002 /* ec_p256_m31.c */,
+				5AE200000000000000000002 /* i31.c */,
 				024A07D923FCBC6C009FBA6C /* sk.h */,
 				024A07DA23FCBC6C009FBA6C /* castsb.h */,
 				024A07DB23FCBC6C009FBA6C /* rmd160.h */,
@@ -1746,6 +1778,7 @@
 				F8C2EC3924080319007A9422 /* ieee80211_mira.c */,
 				F8C2EC3A24080319007A9422 /* ieee80211_crypto.h */,
 				F8C2EC3B24080319007A9422 /* ieee80211_crypto_bip.c */,
+				5AE100000000000000000002 /* ieee80211_sae.c */,
 				F8C2EC3C24080319007A9422 /* ieee80211_crypto_tkip.c */,
 				F8C2EC3D24080319007A9422 /* ieee80211_crypto_ccmp.c */,
 				F8C2EC462408031A007A9422 /* ieee80211_crypto_wep.c */,
@@ -2648,6 +2681,7 @@
 				F8C2EC602408031A007A9422 /* ieee80211_amrr.c in Sources */,
 				F8C2EC6B2408031A007A9422 /* ieee80211_regdomain.c in Sources */,
 				F8C2EC5B2408031A007A9422 /* ieee80211_crypto_bip.c in Sources */,
+				5AE100000000000000000009 /* ieee80211_sae.c in Sources */,
 				F8C2EC572408031A007A9422 /* timeout.c in Sources */,
 				F837C91D2724577F00B2C499 /* coex.cpp in Sources */,
 				F8AF3A3124F9F35B008911C1 /* ItlIwm.cpp in Sources */,
@@ -2672,6 +2706,8 @@
 				024A08C823FCE2ED009FBA6C /* hw.cpp in Sources */,
 				024A08CE23FCE67F009FBA6C /* nvm.cpp in Sources */,
 				024A083D23FCBC6C009FBA6C /* sha1.c in Sources */,
+				5AE300000000000000000001 /* ec_p256_m31.c in Sources */,
+				5AE200000000000000000001 /* i31.c in Sources */,
 				17FD7F10255E4AC800611406 /* ItlIwn.cpp in Sources */,
 				A5DD111526D93B5F00BA01EF /* rs.cpp in Sources */,
 				024A085923FCBC6C009FBA6C /* idgen.c in Sources */,
@@ -2725,6 +2761,7 @@
 				35CBE67C251CB89700435CBC /* timeout.c in Sources */,
 				35CBE67D251CB89700435CBC /* ieee80211_mira.c in Sources */,
 				35CBE67E251CB89700435CBC /* ieee80211_crypto_bip.c in Sources */,
+				5AE100000000000000000001 /* ieee80211_sae.c in Sources */,
 				35CBE67F251CB89700435CBC /* ieee80211_crypto_tkip.c in Sources */,
 				35CBE680251CB89700435CBC /* ieee80211_crypto_ccmp.c in Sources */,
 				35CBE681251CB89700435CBC /* ieee80211_crypto_wep.c in Sources */,
@@ -2747,6 +2784,8 @@
 				35CBE691251CB89700435CBC /* cast.c in Sources */,
 				35CBE692251CB89700435CBC /* michael.c in Sources */,
 				35CBE693251CB89700435CBC /* sha1.c in Sources */,
+				5AE300000000000000000003 /* ec_p256_m31.c in Sources */,
+				5AE200000000000000000003 /* i31.c in Sources */,
 				35CBE694251CB89700435CBC /* cmac.c in Sources */,
 				35CBE695251CB89700435CBC /* ecb_enc.c in Sources */,
 				35CBE696251CB89700435CBC /* chachapoly.c in Sources */,
@@ -2805,6 +2844,7 @@
 				35CBE6E6251CB8BF00435CBC /* timeout.c in Sources */,
 				35CBE6E7251CB8BF00435CBC /* ieee80211_mira.c in Sources */,
 				35CBE6E8251CB8BF00435CBC /* ieee80211_crypto_bip.c in Sources */,
+				5AE100000000000000000003 /* ieee80211_sae.c in Sources */,
 				35CBE6E9251CB8BF00435CBC /* ieee80211_crypto_tkip.c in Sources */,
 				35CBE6EA251CB8BF00435CBC /* ieee80211_crypto_ccmp.c in Sources */,
 				35CBE6EB251CB8BF00435CBC /* ieee80211_crypto_wep.c in Sources */,
@@ -2827,6 +2867,8 @@
 				35CBE6FB251CB8BF00435CBC /* cast.c in Sources */,
 				35CBE6FC251CB8BF00435CBC /* michael.c in Sources */,
 				35CBE6FD251CB8BF00435CBC /* sha1.c in Sources */,
+				5AE300000000000000000004 /* ec_p256_m31.c in Sources */,
+				5AE200000000000000000004 /* i31.c in Sources */,
 				35CBE6FE251CB8BF00435CBC /* cmac.c in Sources */,
 				35CBE6FF251CB8BF00435CBC /* ecb_enc.c in Sources */,
 				35CBE700251CB8BF00435CBC /* chachapoly.c in Sources */,
@@ -2885,6 +2927,7 @@
 				35CBE751251CB8CA00435CBC /* timeout.c in Sources */,
 				35CBE752251CB8CA00435CBC /* ieee80211_mira.c in Sources */,
 				35CBE753251CB8CA00435CBC /* ieee80211_crypto_bip.c in Sources */,
+				5AE100000000000000000004 /* ieee80211_sae.c in Sources */,
 				35CBE754251CB8CA00435CBC /* ieee80211_crypto_tkip.c in Sources */,
 				35CBE755251CB8CA00435CBC /* ieee80211_crypto_ccmp.c in Sources */,
 				35CBE756251CB8CA00435CBC /* ieee80211_crypto_wep.c in Sources */,
@@ -2907,6 +2950,8 @@
 				35CBE766251CB8CA00435CBC /* cast.c in Sources */,
 				35CBE767251CB8CA00435CBC /* michael.c in Sources */,
 				35CBE768251CB8CA00435CBC /* sha1.c in Sources */,
+				5AE300000000000000000005 /* ec_p256_m31.c in Sources */,
+				5AE200000000000000000005 /* i31.c in Sources */,
 				35CBE769251CB8CA00435CBC /* cmac.c in Sources */,
 				35CBE76A251CB8CA00435CBC /* ecb_enc.c in Sources */,
 				35CBE76B251CB8CA00435CBC /* chachapoly.c in Sources */,
@@ -2964,6 +3009,7 @@
 				F897ECD7266EFF93005EE8F7 /* timeout.c in Sources */,
 				F897ECD8266EFF93005EE8F7 /* ieee80211_mira.c in Sources */,
 				F897ECD9266EFF93005EE8F7 /* ieee80211_crypto_bip.c in Sources */,
+				5AE100000000000000000005 /* ieee80211_sae.c in Sources */,
 				F897ECDA266EFF93005EE8F7 /* ieee80211_crypto_tkip.c in Sources */,
 				F897ECDB266EFF93005EE8F7 /* ieee80211_crypto_ccmp.c in Sources */,
 				F897ECDC266EFF93005EE8F7 /* ieee80211_crypto_wep.c in Sources */,
@@ -2985,6 +3031,8 @@
 				F897ECEC266EFF93005EE8F7 /* cast.c in Sources */,
 				F897ECED266EFF93005EE8F7 /* michael.c in Sources */,
 				F897ECEE266EFF93005EE8F7 /* sha1.c in Sources */,
+				5AE300000000000000000006 /* ec_p256_m31.c in Sources */,
+				5AE200000000000000000006 /* i31.c in Sources */,
 				A5DD111A26D93B5F00BA01EF /* rs.cpp in Sources */,
 				F897ECEF266EFF93005EE8F7 /* cmac.c in Sources */,
 				F897ECF0266EFF93005EE8F7 /* ecb_enc.c in Sources */,
@@ -3046,6 +3094,7 @@
 				F89B6BFB250231E3000F77FF /* timeout.c in Sources */,
 				F89B6BFC250231E3000F77FF /* ieee80211_mira.c in Sources */,
 				F89B6BFD250231E3000F77FF /* ieee80211_crypto_bip.c in Sources */,
+				5AE100000000000000000006 /* ieee80211_sae.c in Sources */,
 				F89B6BFE250231E3000F77FF /* ieee80211_crypto_tkip.c in Sources */,
 				F89B6BFF250231E3000F77FF /* ieee80211_crypto_ccmp.c in Sources */,
 				F89B6C00250231E3000F77FF /* ieee80211_crypto_wep.c in Sources */,
@@ -3068,6 +3117,8 @@
 				F89B6C10250231E4000F77FF /* cast.c in Sources */,
 				F89B6C11250231E4000F77FF /* michael.c in Sources */,
 				F89B6C12250231E4000F77FF /* sha1.c in Sources */,
+				5AE300000000000000000007 /* ec_p256_m31.c in Sources */,
+				5AE200000000000000000007 /* i31.c in Sources */,
 				F89B6C13250231E4000F77FF /* cmac.c in Sources */,
 				F89B6C14250231E4000F77FF /* ecb_enc.c in Sources */,
 				F89B6C15250231E4000F77FF /* chachapoly.c in Sources */,
@@ -3126,6 +3177,7 @@
 				F8AE6516285471560085B4CF /* timeout.c in Sources */,
 				F8AE6517285471560085B4CF /* ieee80211_mira.c in Sources */,
 				F8AE6518285471560085B4CF /* ieee80211_crypto_bip.c in Sources */,
+				5AE100000000000000000007 /* ieee80211_sae.c in Sources */,
 				F8AE6519285471560085B4CF /* ieee80211_crypto_tkip.c in Sources */,
 				F8AE651A285471560085B4CF /* ieee80211_crypto_ccmp.c in Sources */,
 				F8AE651B285471560085B4CF /* ieee80211_crypto_wep.c in Sources */,
@@ -3147,6 +3199,8 @@
 				F8AE652B285471560085B4CF /* cast.c in Sources */,
 				F8AE652C285471560085B4CF /* michael.c in Sources */,
 				F8AE652D285471560085B4CF /* sha1.c in Sources */,
+				5AE300000000000000000008 /* ec_p256_m31.c in Sources */,
+				5AE200000000000000000008 /* i31.c in Sources */,
 				F8AE652E285471560085B4CF /* cmac.c in Sources */,
 				F8AE652F285471560085B4CF /* ecb_enc.c in Sources */,
 				F8AE6530285471560085B4CF /* chachapoly.c in Sources */,
@@ -3206,6 +3260,7 @@
 				F8B210C72A2EC2680043ECBD /* timeout.c in Sources */,
 				F8B210C82A2EC2680043ECBD /* ieee80211_mira.c in Sources */,
 				F8B210C92A2EC2680043ECBD /* ieee80211_crypto_bip.c in Sources */,
+				5AE100000000000000000008 /* ieee80211_sae.c in Sources */,
 				F8B210CA2A2EC2680043ECBD /* ieee80211_crypto_tkip.c in Sources */,
 				F8B210CB2A2EC2680043ECBD /* ieee80211_crypto_ccmp.c in Sources */,
 				F8B210CC2A2EC2680043ECBD /* ieee80211_crypto_wep.c in Sources */,
@@ -3228,6 +3283,8 @@
 				F8B210DD2A2EC2680043ECBD /* michael.c in Sources */,
 				A5A0C52B2A501E6800EF9328 /* arp.c in Sources */,
 				F8B210DE2A2EC2680043ECBD /* sha1.c in Sources */,
+				5AE300000000000000000009 /* ec_p256_m31.c in Sources */,
+				5AE200000000000000000009 /* i31.c in Sources */,
 				F8B210DF2A2EC2680043ECBD /* cmac.c in Sources */,
 				F8B210E02A2EC2680043ECBD /* ecb_enc.c in Sources */,
 				F8B210E12A2EC2680043ECBD /* chachapoly.c in Sources */,
@@ -3287,6 +3344,7 @@
 				F8D94CB12B9ABFE20081A3C4 /* timeout.c in Sources */,
 				F8D94CB22B9ABFE20081A3C4 /* ieee80211_mira.c in Sources */,
 				F8D94CB32B9ABFE20081A3C4 /* ieee80211_crypto_bip.c in Sources */,
+				5AE10000000000000000000A /* ieee80211_sae.c in Sources */,
 				F8D94CB42B9ABFE20081A3C4 /* ieee80211_crypto_tkip.c in Sources */,
 				F8D94CB52B9ABFE20081A3C4 /* ieee80211_crypto_ccmp.c in Sources */,
 				F8D94CB62B9ABFE20081A3C4 /* ieee80211_crypto_wep.c in Sources */,
@@ -3309,6 +3367,8 @@
 				F8D94CC72B9ABFE20081A3C4 /* michael.c in Sources */,
 				F8D94CC82B9ABFE20081A3C4 /* arp.c in Sources */,
 				F8D94CC92B9ABFE20081A3C4 /* sha1.c in Sources */,
+				5AE30000000000000000000A /* ec_p256_m31.c in Sources */,
+				5AE20000000000000000000A /* i31.c in Sources */,
 				F8D94CCA2B9ABFE20081A3C4 /* cmac.c in Sources */,
 				F8D94CCB2B9ABFE20081A3C4 /* ecb_enc.c in Sources */,
 				F8D94CCC2B9ABFE20081A3C4 /* chachapoly.c in Sources */,
@@ -3369,6 +3429,7 @@
 				F8D94CB12B9ABFE20081A3C4 /* timeout.c in Sources */,
 				F8D94CB22B9ABFE20081A3C4 /* ieee80211_mira.c in Sources */,
 				F8D94CB32B9ABFE20081A3C4 /* ieee80211_crypto_bip.c in Sources */,
+				5AE10000000000000000000A /* ieee80211_sae.c in Sources */,
 				F8D94CB42B9ABFE20081A3C4 /* ieee80211_crypto_tkip.c in Sources */,
 				F8D94CB52B9ABFE20081A3C4 /* ieee80211_crypto_ccmp.c in Sources */,
 				F8D94CB62B9ABFE20081A3C4 /* ieee80211_crypto_wep.c in Sources */,
@@ -3391,6 +3452,8 @@
 				F8D94CC72B9ABFE20081A3C4 /* michael.c in Sources */,
 				F8D94CC82B9ABFE20081A3C4 /* arp.c in Sources */,
 				F8D94CC92B9ABFE20081A3C4 /* sha1.c in Sources */,
+				5AE30000000000000000000A /* ec_p256_m31.c in Sources */,
+				5AE20000000000000000000A /* i31.c in Sources */,
 				F8D94CCA2B9ABFE20081A3C4 /* cmac.c in Sources */,
 				F8D94CCB2B9ABFE20081A3C4 /* ecb_enc.c in Sources */,
 				F8D94CCC2B9ABFE20081A3C4 /* chachapoly.c in Sources */,
