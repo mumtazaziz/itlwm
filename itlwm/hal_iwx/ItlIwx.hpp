@@ -459,7 +459,7 @@ public:
     int    iwx_init_hw(struct iwx_softc *);
     int    iwx_init(struct _ifnet *);
     static void    iwx_start(struct _ifnet *);
-    void    iwx_stop(struct _ifnet *);
+    bool    iwx_stop(struct _ifnet *);
     void    iwx_leave_bss(struct iwx_softc *);
     static void    iwx_watchdog(struct _ifnet *);
     static int    iwx_ioctl(struct _ifnet *, u_long, caddr_t);

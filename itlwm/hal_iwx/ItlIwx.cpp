@@ -7378,14 +7378,25 @@ iwx_tx(struct iwx_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac)
 // request of each scan (built from ic_myaddr when the scan starts) and, without the reduced scan config, in the scan
 // config, sent again here. A join adds the MAC context with ic_myaddr. Anything else: kIOReturnUnsupported, and the
 // caller restarts the firmware as before.
+// WCL calls this from its own thread: everything here runs on the work loop, like iwx_init and iwx_stop.
 IOReturn ItlIwx::
 applyMacAddress()
 {
+    IOWorkLoop *loop = getMainWorkLoop();
+    IOCommandGate *gate = getMainCommandGate();
+    if (!loop || !gate)
+        return kIOReturnUnsupported;
+    if (!loop->inGate())
+        return gate->runAction(
+            [](OSObject *, void *arg0, void *, void *, void *) -> IOReturn {
+                return static_cast<ItlIwx *>(arg0)->applyMacAddress();
+            }, this);
     struct iwx_softc *sc = &com;
     struct ieee80211com *ic = &sc->sc_ic;
     struct _ifnet *ifp = IC2IFP(ic);
     if (!(ifp->if_flags & IFF_RUNNING) || ic->ic_state > IEEE80211_S_SCAN ||
-        (sc->sc_flags & (IWX_FLAG_MAC_ACTIVE | IWX_FLAG_STA_ACTIVE | IWX_FLAG_HW_ERR | IWX_FLAG_SHUTDOWN)))
+        (sc->sc_flags & (IWX_FLAG_MAC_ACTIVE | IWX_FLAG_STA_ACTIVE | IWX_FLAG_HW_ERR | IWX_FLAG_SHUTDOWN |
+                         IWX_FLAG_RFKILL)))
         return kIOReturnUnsupported;
     const bool legacyConfig = !isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_REDUCED_SCAN_CONFIG);
     // The scan config isn't replaced under a running scan.
@@ -7394,7 +7405,10 @@ applyMacAddress()
     uint8_t previous[ETHER_ADDR_LEN];
     IEEE80211_ADDR_COPY(previous, ic->ic_myaddr);
     IEEE80211_ADDR_COPY(ic->ic_myaddr, ((struct arpcom *)ifp)->ac_enaddr);
-    if (legacyConfig && iwx_config_legacy_umac_scan(sc) != 0) {
+    // The scan config command sleeps with the gate released. A firmware restart meanwhile (a new generation)
+    // takes the address from ac_enaddr itself when it starts again, so nothing is rolled back over it.
+    const int generation = sc->sc_generation;
+    if (legacyConfig && iwx_config_legacy_umac_scan(sc) != 0 && generation == sc->sc_generation) {
         IEEE80211_ADDR_COPY(ic->ic_myaddr, previous);
         return kIOReturnUnsupported;
     }
@@ -7408,12 +7422,19 @@ applyMacAddress()
 // disconnect first. A deauthentication goes out while connected, and the firmware gets up to 100 ms to send it.
 static uint32_t itlLeaveSent, itlLeaveProtected, itlLeaveDrained, itlLeaveTimedOut;
 static int itlLeaveWait;
+// While one leave waits for its deauthentication with the gate released, another caller (a second iwx_stop, or
+// systemWillShutdown) gets no second deauthentication and no nested wait.
+static bool itlLeaving;
 
 void ItlIwx::
 leaveNetwork()
 {
-    if (!getMainWorkLoop()->inGate()) {
-        getMainCommandGate()->runAction(
+    IOWorkLoop *loop = getMainWorkLoop();
+    IOCommandGate *gate = getMainCommandGate();
+    if (!loop || !gate)
+        return;
+    if (!loop->inGate()) {
+        gate->runAction(
             // The gate belongs to the controller, so the HAL comes in arg0 (the first argument is the controller).
             [](OSObject *, void *arg0, void *, void *, void *) -> IOReturn {
                 static_cast<ItlIwx *>(arg0)->leaveNetwork();
@@ -7431,8 +7452,8 @@ iwx_leave_bss(struct iwx_softc *sc)
     struct ieee80211_node *ni = ic->ic_bss;
     struct _ifnet *ifp = IC2IFP(ic);
     const int qid = sc->first_data_qid;
-    if (ic->ic_opmode != IEEE80211_M_STA || ic->ic_state != IEEE80211_S_RUN || !ni || !ni->ni_port_valid ||
-        !(ifp->if_flags & IFF_RUNNING) || !(sc->sc_flags & IWX_FLAG_STA_ACTIVE) ||
+    if (itlLeaving || ic->ic_opmode != IEEE80211_M_STA || ic->ic_state != IEEE80211_S_RUN || !ni ||
+        !ni->ni_port_valid || !(ifp->if_flags & IFF_RUNNING) || !(sc->sc_flags & IWX_FLAG_STA_ACTIVE) ||
         (sc->sc_flags & (IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL | IWX_FLAG_SHUTDOWN)) || qid < 0 ||
         qid >= int(nitems(sc->txq)))
         return;
@@ -7455,6 +7476,7 @@ iwx_leave_bss(struct iwx_softc *sc)
     uint64_t limit = 0;
     clock_interval_to_deadline(100, kMillisecondScale, &limit);
     bool drained = !sc->txq[qid].queued;
+    itlLeaving = true;
     while (!drained && generation == sc->sc_generation) {
         AbsoluteTime step;
         clock_interval_to_deadline(5, kMillisecondScale, reinterpret_cast<uint64_t *>(&step));
@@ -7463,6 +7485,7 @@ iwx_leave_bss(struct iwx_softc *sc)
         (void)getMainCommandGate()->commandSleep(&itlLeaveWait, step, THREAD_UNINT);
         drained = !sc->txq[qid].queued;
     }
+    itlLeaving = false;
     ++(drained ? itlLeaveDrained : itlLeaveTimedOut);
     char text[96];
     snprintf(text, sizeof(text), "deauth sent %u (protected %u); sent in time %u, timed out %u", itlLeaveSent,
@@ -10426,8 +10449,8 @@ iwx_media_change(struct _ifnet *ifp)
     
     if ((ifp->if_flags & (IFF_UP | IFF_RUNNING)) ==
         (IFF_UP | IFF_RUNNING)) {
-        iwx_stop(ifp);
-        err = iwx_init(ifp);
+        if (iwx_stop(ifp))
+            err = iwx_init(ifp);
     }
     return err;
 }
@@ -11218,22 +11241,27 @@ iwx_start(struct _ifnet *ifp)
 #endif
 }
 
-void ItlIwx::
+/* Returns false if a newer stop and start overtook this one: the card then belongs to that start. */
+bool ItlIwx::
 iwx_stop(struct _ifnet *ifp)
 {
     if (!getMainWorkLoop()->inGate()) {
-        getMainCommandGate()->runAction(
+        return getMainCommandGate()->runAction(
             [](OSObject *, void *arg0, void *arg1, void *, void *) -> IOReturn {
                 ItlIwx *that = (ItlIwx *)arg0;
-                that->iwx_stop((struct _ifnet *)arg1);
-                return kIOReturnSuccess;
-            }, this, ifp);
-        return;
+                return that->iwx_stop((struct _ifnet *)arg1) ? kIOReturnSuccess : kIOReturnAborted;
+            }, this, ifp) == kIOReturnSuccess;
     }
 
     struct iwx_softc *sc = (struct iwx_softc *)ifp->if_softc;
     // Wi-Fi off, sleep, or a firmware restart while connected: tell the network first (#130).
+    // The leave may wait with the gate released. If another stop ran meanwhile (a new generation) and Wi-Fi is
+    // wanted (IFF_UP), a newer start is under way or queued, and this stop must not take it down. IFF_RUNNING
+    // can't tell: it is set only once the firmware is up.
+    const int leaveGeneration = sc->sc_generation;
     iwx_leave_bss(sc);
+    if (leaveGeneration != sc->sc_generation && (ifp->if_flags & IFF_UP))
+        return false;
     struct ieee80211com *ic = &sc->sc_ic;
     struct iwx_node *in = (struct iwx_node *)ic->ic_bss;
     int i, s = splnet();
@@ -11305,6 +11333,7 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_flags &= ~IWX_FLAG_SHUTDOWN;
     
     splx(s);
+    return true;
 }
 
 void ItlIwx::
@@ -11388,8 +11417,8 @@ iwx_ioctl(struct _ifnet *ifp, u_long cmd, caddr_t data)
         err = 0;
         if ((ifp->if_flags & (IFF_UP | IFF_RUNNING)) ==
             (IFF_UP | IFF_RUNNING)) {
-            that->iwx_stop(ifp);
-            err = that->iwx_init(ifp);
+            if (that->iwx_stop(ifp))
+                err = that->iwx_init(ifp);
         }
     }
     
@@ -14172,9 +14201,12 @@ iwx_init_task(void *arg1)
         return;
     }
     
-    if (ifp->if_flags & IFF_RUNNING)
-        that->iwx_stop(ifp);
-    else
+    if (ifp->if_flags & IFF_RUNNING) {
+        if (!that->iwx_stop(ifp)) {
+            splx(s);
+            return;
+        }
+    } else
         sc->sc_flags &= ~IWX_FLAG_HW_ERR;
     
     if (!fatal && (ifp->if_flags & (IFF_UP | IFF_RUNNING)) == IFF_UP)
@@ -14230,7 +14262,9 @@ iwx_activate(struct iwx_softc *sc, int act)
     switch (act) {
         case DVACT_QUIESCE:
             /* Also cancel a firmware load that has not reached IFF_RUNNING. */
-            iwx_stop(ifp);
+            /* Wi-Fi turned on again while this waited: the stop also removed that start from the queue. */
+            if (iwx_stop(ifp) && (ifp->if_flags & IFF_UP))
+                task_add(systq, &sc->init_task);
             break;
         case DVACT_RESUME:
             err = iwx_resume(sc);
