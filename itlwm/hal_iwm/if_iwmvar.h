@@ -257,6 +257,9 @@ struct iwm_host_cmd {
  */
 
 struct iwm_dma_info {
+#ifdef AIRPORT_VTD
+    ItlDmaBuffer mapping;
+#endif
 	IOBufferMemoryDescriptor* buffer;
     bus_addr_t        paddr;
     void             *vaddr;
@@ -279,6 +282,10 @@ struct iwm_fw_paging {
 #define IWM_TX_RING_HIMARK    224
 
 struct iwm_tx_data {
+#ifdef AIRPORT_VTD
+    bool commandPending;
+    bool commandWaiting;
+#endif
     bus_dmamap_t    map;
     bus_addr_t    cmd_paddr;
     bus_addr_t    scratch_paddr;
@@ -701,6 +708,27 @@ struct iwm_softc {
     } lq_sta;
     int tx_protection;
 };
+
+/*
+ * Atomically take ownership of a command response buffer slot.
+ *
+ * sc->sc_cmd_resp_pkt[] is written both by the command sender (which sleeps
+ * up to two seconds in iwm_send_cmd() waiting for the reply) and by the RX
+ * path in rx.cpp, and the two do NOT share a lock.  Both sides used to do
+ * "free(slot); slot = NULL;", so whenever the RX path dropped a failed or
+ * oversized response while the sender was timing out, both could free the
+ * very same buffer -> "zfree_drop: double free of ... to zone
+ * kalloc.type.var5.32" kernel panic and an instant reboot.
+ *
+ * Claiming the slot with an atomic exchange guarantees that exactly one of
+ * the two racers observes a non-NULL pointer, so exactly one free.
+ * Returns the buffer to free, or NULL if somebody else got there first.
+ */
+static inline void *
+iwm_claim_cmd_resp(uint8_t **slot)
+{
+    return __atomic_exchange_n(slot, (uint8_t *)NULL, __ATOMIC_ACQ_REL);
+}
 
 struct iwm_node {
     struct ieee80211_node in_ni;

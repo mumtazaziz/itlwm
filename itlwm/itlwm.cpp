@@ -170,12 +170,18 @@ void itlwm::joinSSID(const char *ssid_name, const char *ssid_pwd)
 {
     struct ieee80211com *ic = fHalService->get80211Controller();
     
+    /* A full length SSID from user space has no terminating zero. */
+    size_t ssid_len = strnlen(ssid_name, IEEE80211_NWID_LEN);
+
     if (strlen(ssid_pwd) == 0) {
         memset(&nwkey, 0, sizeof(ieee80211_nwkey));
         nwkey.i_wepon = IEEE80211_NWKEY_OPEN;
         nwkey.i_defkid = 0;
-        memcpy(join.i_nwid, ssid_name, strlen(ssid_name));
-        join.i_len = strlen(ssid_name);
+        /* Do not keep the WPA settings of the network joined before. */
+        memset(&join, 0, sizeof(ieee80211_join));
+        memcpy(join.i_nwid, ssid_name, ssid_len);
+        join.i_len = ssid_len;
+        join.i_nwkey = nwkey;
         join.i_flags = IEEE80211_JOIN_NWKEY;
     } else {
         memset(&wpa, 0, sizeof(ieee80211_wpaparams));
@@ -188,7 +194,7 @@ void itlwm::joinSSID(const char *ssid_name, const char *ssid_pwd)
         memset(&psk, 0, sizeof(ieee80211_wpapsk));
         memcpy(psk.i_name, "zxy", strlen("zxy"));
         psk.i_enabled = 1;
-        pbkdf2_sha1(ssid_pwd, (const uint8_t*)ssid_name, strlen(ssid_name),
+        pbkdf2_sha1(ssid_pwd, (const uint8_t*)ssid_name, ssid_len,
                     4096, psk.i_psk , 32);
         memset(&nwkey, 0, sizeof(ieee80211_nwkey));
         nwkey.i_wepon = 0;
@@ -198,8 +204,8 @@ void itlwm::joinSSID(const char *ssid_name, const char *ssid_pwd)
         join.i_wpapsk = psk;
         join.i_flags = IEEE80211_JOIN_WPAPSK | IEEE80211_JOIN_ANY | IEEE80211_JOIN_WPA | IEEE80211_JOIN_8021X;
         join.i_nwkey = nwkey;
-        join.i_len = strlen(ssid_name);
-        memcpy(join.i_nwid, ssid_name, join.i_len);
+        join.i_len = ssid_len;
+        memcpy(join.i_nwid, ssid_name, ssid_len);
     }
     if (ieee80211_add_ess(ic, &join) == 0)
         ic->ic_flags |= IEEE80211_F_AUTO_JOIN;
@@ -210,7 +216,7 @@ void itlwm::associateSSID(const char *ssid, const char *pwd)
     struct ieee80211com *ic = fHalService->get80211Controller();
     if (strlen(pwd) == 0) {
         memcpy(nwid.i_nwid, ssid, 32);
-        nwid.i_len = strlen((char *)nwid.i_nwid);
+        nwid.i_len = strnlen((char *)nwid.i_nwid, IEEE80211_NWID_LEN);
         memset(ic->ic_des_essid, 0, IEEE80211_NWID_LEN);
         ic->ic_des_esslen = nwid.i_len;
         memcpy(ic->ic_des_essid, nwid.i_nwid, nwid.i_len);
@@ -227,7 +233,7 @@ void itlwm::associateSSID(const char *ssid, const char *pwd)
     } else {
         memset(&psk, 0, sizeof(psk));
         memcpy(nwid.i_nwid, ssid, 32);
-        nwid.i_len = strlen((char *)nwid.i_nwid);
+        nwid.i_len = strnlen((char *)nwid.i_nwid, IEEE80211_NWID_LEN);
         memset(ic->ic_des_essid, 0, IEEE80211_NWID_LEN);
         ic->ic_des_esslen = nwid.i_len;
         memcpy(ic->ic_des_essid, nwid.i_nwid, nwid.i_len);
@@ -345,13 +351,11 @@ bool itlwm::start(IOService *provider)
         releaseAll();
         return false;
     }
-    if (!attachInterface((IONetworkInterface **)&fNetIf, true)) {
-        XYLog("attach to interface fail\n");
-        fHalService->detach(pciNub);
-        super::stop(pciNub);
-        releaseAll();
-        return false;
-    }
+    /*
+     * enable() uses the watchdog timer, and it can run as soon as the
+     * interface is registered. Create the timer first, and register the
+     * interface at the end of start().
+     */
     fWatchdogWorkLoop = IOWorkLoop::workLoop();
     if (fWatchdogWorkLoop == NULL) {
         XYLog("init watchdog workloop fail\n");
@@ -369,6 +373,13 @@ bool itlwm::start(IOService *provider)
         return false;
     }
     fWatchdogWorkLoop->addEventSource(watchdogTimer);
+    if (!attachInterface((IONetworkInterface **)&fNetIf, false)) {
+        XYLog("attach to interface fail\n");
+        fHalService->detach(pciNub);
+        super::stop(pciNub);
+        releaseAll();
+        return false;
+    }
     setLinkStatus(kIONetworkLinkValid);
     OSObject *wifiEntryObject = NULL;
     OSDictionary *wifiEntry = NULL;
@@ -405,9 +416,17 @@ bool itlwm::start(IOService *provider)
 
 void itlwm::watchdogAction(IOTimerEventSource *timer)
 {
-    struct _ifnet *ifp = getIfp();
-    (*ifp->if_watchdog)(ifp);
-    watchdogTimer->setTimeoutMS(kWatchDogTimerPeriod);
+    /*
+     * The timer has its own work loop. Enter the main gate, because the
+     * watchdog changes the same 802.11 state as the receive path.
+     */
+    _fCommandGate->runAction([](OSObject *, void *arg0, void *, void *,
+        void *) -> IOReturn {
+        struct _ifnet *ifp = static_cast<struct _ifnet *>(arg0);
+        (*ifp->if_watchdog)(ifp);
+        return kIOReturnSuccess;
+    }, getIfp());
+    timer->setTimeoutMS(kWatchDogTimerPeriod);
 }
 
 const OSString * itlwm::newVendorString() const
@@ -468,9 +487,12 @@ void itlwm::stop(IOService *provider)
     struct _ifnet *ifp = &fHalService->get80211Controller()->ic_ac.ac_if;
     super::stop(provider);
     setLinkStatus(kIONetworkLinkValid);
+    if (watchdogTimer)
+        watchdogTimer->cancelTimeout();
+    /* This calls disable(), which still needs the rings and the task queues. */
+    detachInterface(fNetIf, true);
     fHalService->detach(pciNub);
     ether_ifdetach(ifp);
-    detachInterface(fNetIf, true);
     OSSafeReleaseNULL(fNetIf);
     releaseAll();
 }
@@ -481,20 +503,23 @@ void itlwm::releaseAll()
         fHalService->release();
         fHalService = NULL;
     }
+    /* The watchdog uses the command gate, so it has to go first. */
+    if (fWatchdogWorkLoop) {
+        if (watchdogTimer) {
+            watchdogTimer->cancelTimeout();
+            fWatchdogWorkLoop->removeEventSource(watchdogTimer);
+            watchdogTimer->release();
+            watchdogTimer = NULL;
+        }
+        fWatchdogWorkLoop->release();
+        fWatchdogWorkLoop = NULL;
+    }
     if (_fWorkloop) {
         if (_fCommandGate) {
 //            _fCommandGate->disable();
             _fWorkloop->removeEventSource(_fCommandGate);
             _fCommandGate->release();
             _fCommandGate = NULL;
-        }
-        if (fWatchdogWorkLoop && watchdogTimer) {
-            watchdogTimer->cancelTimeout();
-            fWatchdogWorkLoop->removeEventSource(watchdogTimer);
-            watchdogTimer->release();
-            watchdogTimer = NULL;
-            fWatchdogWorkLoop->release();
-            fWatchdogWorkLoop = NULL;
         }
         _fWorkloop->release();
         _fWorkloop = NULL;
@@ -609,18 +634,18 @@ UInt32 itlwm::outputPacket(mbuf_t m, void *param)
     if (m == NULL) {
         XYLog("%s m==NULL!!\n", __FUNCTION__);
         ifp->netStat->outputErrors++;
-        ret = kIOReturnOutputDropped;
+        return kIOReturnOutputDropped;
+    }
+    if (mbuf_type(m) == MBUF_TYPE_FREE) {
+        XYLog("%s mbuf is FREE!!\n", __FUNCTION__);
+        ifp->netStat->outputErrors++;
+        return kIOReturnOutputDropped;
     }
     if (!(mbuf_flags(m) & MBUF_PKTHDR) ){
         XYLog("%s pkthdr is NULL!!\n", __FUNCTION__);
         ifp->netStat->outputErrors++;
         freePacket(m);
-        ret = kIOReturnOutputDropped;
-    }
-    if (mbuf_type(m) == MBUF_TYPE_FREE) {
-        XYLog("%s mbuf is FREE!!\n", __FUNCTION__);
-        ifp->netStat->outputErrors++;
-        ret = kIOReturnOutputDropped;
+        return kIOReturnOutputDropped;
     }
     if (!ifp->if_snd.queue->lockEnqueue(m)) {
         freePacket(m);

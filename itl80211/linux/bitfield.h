@@ -45,57 +45,26 @@
 ((typeof(_mask))(_val) << __bf_shf(_mask)) & (_mask);    \
 })
 
-static inline int
-find_first_zero_bit(volatile void *p, int max)
-{
-    int b;
-    volatile u_int *ptr = (volatile u_int *)p;
-
-    for (b = 0; b < max; b += 32) {
-        if (ptr[b >> 5] != ~0) {
-            for (;;) {
-                if ((ptr[b >> 5] & (1 << (b & 0x1f))) == 0)
-                    return b;
-                b++;
-            }
-        }
-    }
-    return max;
-}
-
+/*
+ * Bits are numbered 0..max-1. Never look at a word beyond the one that holds
+ * bit max-1, and return max when nothing is found.
+ */
 static inline int
 find_next_zero_bit(volatile void *p, int max, int b)
 {
     volatile u_int *ptr = (volatile u_int *)p;
 
-    for (; b < max; b += 32) {
-        if (ptr[b >> 5] != ~0) {
-            for (;;) {
-                if ((ptr[b >> 5] & (1 << (b & 0x1f))) == 0)
-                    return b;
-                b++;
-            }
-        }
+    for (; b < max; b++) {
+        if ((ptr[b >> 5] & (1U << (b & 0x1f))) == 0)
+            return b;
     }
     return max;
 }
 
 static inline int
-find_first_bit(volatile void *p, int max)
+find_first_zero_bit(volatile void *p, int max)
 {
-    int b;
-    volatile u_int *ptr = (volatile u_int *)p;
-
-    for (b = 0; b < max; b += 32) {
-        if (ptr[b >> 5] != 0) {
-            for (;;) {
-                if (ptr[b >> 5] & (1 << (b & 0x1f)))
-                    return b;
-                b++;
-            }
-        }
-    }
-    return max;
+    return find_next_zero_bit(p, max, 0);
 }
 
 static inline int
@@ -103,16 +72,17 @@ find_next_bit(volatile void *p, int max, int b)
 {
     volatile u_int *ptr = (volatile u_int *)p;
 
-    for (; b < max; b+= 32) {
-        if (ptr[b >> 5] != 0) {
-            for (;;) {
-                if (ptr[b >> 5] & (1 << (b & 0x1f)))
-                    return b;
-                b++;
-            }
-        }
+    for (; b < max; b++) {
+        if (ptr[b >> 5] & (1U << (b & 0x1f)))
+            return b;
     }
     return max;
+}
+
+static inline int
+find_first_bit(volatile void *p, int max)
+{
+    return find_next_bit(p, max, 0);
 }
 
 static inline int
@@ -121,14 +91,14 @@ find_last_bit(volatile void *p, int max)
     int b;
     volatile u_int *ptr = (volatile u_int *)p;
 
-    for (b = max; b > 0; b -= 32) {
-        if (ptr[b >> 5] != 0) {
-            for (;;) {
-                if (ptr[b >> 5] & (1 << (b & 0x1f)))
-                    return b;
-                b--;
-            }
-        }
+    /*
+     * Bits are numbered 0..max-1, so the scan must start at max-1:
+     * starting at max read one 32-bit word past the object and never
+     * examined ptr[0].  Matches Linux's contract (last set bit, or size).
+     */
+    for (b = max - 1; b >= 0; b--) {
+        if (ptr[b >> 5] & (1U << (b & 0x1f)))
+            return b;
     }
     return max;
 }
