@@ -77,10 +77,21 @@ struct SequoiaLqmUpdate {
 static_assert(sizeof(SequoiaLqmUpdate) == 0x150, "Sequoia LQM size");
 static_assert(offsetof(SequoiaLqmUpdate, rssi) == 4, "Sequoia LQM RSSI offset");
 
-// WCLNetManager::handleLqmUpdate consumes this 0x1dc snapshot.
-// Only beacon reception is valid; unavailable radio measurements stay invalid.
+// WCLNetManager::handleLqmUpdate consumes this 0x1dc snapshot. The byte at 0 marks the RSSI valid and the
+// int32 at 4 is the RSSI in dBm, which WCL keeps as the link's current RSSI. Without it WCL sees 0 dBm.
+// SNR and noise are filled only when measured; core RSSI and CCA stay invalid. Offsets from
+// ForbiddenItlwm, which checked them against Tahoe 26.7.2 and 26.7.3.
 struct LqmBeaconUpdate {
-    uint8_t prefix[0x28];
+    uint8_t rssiValid;
+    uint8_t reserved0[3];
+    int32_t rssi;
+    uint8_t reservedCore[3];
+    uint8_t snrValid;
+    int16_t snr;
+    uint8_t noiseValid;
+    uint8_t reservedPad;
+    int16_t noise;
+    uint8_t prefix[0x28 - 0x12];
     uint32_t receivedDelta;
     uint32_t scheduledDelta;
     uint8_t beaconValid;
@@ -90,6 +101,11 @@ struct LqmBeaconUpdate {
     uint8_t tail[2];
 };
 static_assert(sizeof(LqmBeaconUpdate) == 0x1dc, "WCL LQM update size");
+static_assert(offsetof(LqmBeaconUpdate, rssi) == 4, "WCL LQM RSSI offset");
+static_assert(offsetof(LqmBeaconUpdate, snrValid) == 0x0b, "WCL SNR valid offset");
+static_assert(offsetof(LqmBeaconUpdate, snr) == 0x0c, "WCL SNR offset");
+static_assert(offsetof(LqmBeaconUpdate, noiseValid) == 0x0e, "WCL noise valid offset");
+static_assert(offsetof(LqmBeaconUpdate, noise) == 0x10, "WCL noise offset");
 static_assert(offsetof(LqmBeaconUpdate, receivedDelta) == 0x28, "WCL beacon delta offset");
 static_assert(offsetof(LqmBeaconUpdate, beaconValid) == 0x30, "WCL beacon valid offset");
 static_assert(offsetof(LqmBeaconUpdate, snapshotValid) == 0x1d8, "WCL snapshot valid offset");
@@ -101,6 +117,19 @@ inline bool makeBeaconUpdate(uint32_t receivedDelta, LqmBeaconUpdate &out)
     out.receivedDelta = receivedDelta;
     out.beaconValid = out.snapshotValid = out.countersValid = 1;
     return true;
+}
+
+inline void setBeaconRadio(LqmBeaconUpdate &out, int32_t rssi, int32_t noise) {
+    if (rssi >= 0)
+        return;
+    out.rssiValid = 1;
+    out.rssi = rssi;
+    // The noise is 0 before the first statistics and -127 when no antenna has a reading.
+    if (noise >= 0 || noise < -120)
+        return;
+    out.noiseValid = out.snrValid = 1;
+    out.noise = int16_t(noise);
+    out.snr = int16_t(rssi - noise);
 }
 
 struct DriverAvailability {
@@ -423,8 +452,43 @@ inline size_t selectWPA2TransitionMode(uint8_t *ies, size_t length) {
     }
     return length;
 }
+// True if a beacon's IEs hide the network's name: no SSID element, an empty one, or one of zero bytes only.
+inline bool hidesSsid(const uint8_t *ies, size_t length) {
+    if (!validIEs(ies, length))
+        return false;
+    for (size_t offset = 0; offset < length; offset += size_t(ies[offset + 1]) + 2) {
+        if (ies[offset] != 0)
+            continue;
+        for (size_t i = 0; i < ies[offset + 1]; ++i)
+            if (ies[offset + 2 + i])
+                return false;
+        return true;
+    }
+    return true;
+}
+
+inline bool zeroAddress(const uint8_t *address) {
+    for (unsigned i = 0; i < 6; ++i)
+        if (address[i])
+            return false;
+    return true;
+}
+
+// Two network names are the same and not empty.
+inline bool sameSsid(const uint8_t *a, size_t aLength, const uint8_t *b, size_t bLength) {
+    return aLength && aLength == bLength && aLength <= 32 && !memcmp(a, b, aLength);
+}
+
 inline bool probeChannel(bool active, bool passiveOnly, bool dfs) {
     return active && !passiveOnly && !dfs;
+}
+// iwx (UMAC scan): an active scan selects its SSID on every channel entry, passive and radar channels included,
+// as iwlwifi (iwl_mvm_umac_scan_cfg_channels_v7) and OpenBSD's iwx do; the firmware itself keeps those channels
+// passive until it may transmit there. Leaving the SSID off them made AX210 firmware assert (UMAC 0x20002806,
+// last command SCAN_REQ_UMAC, a passive 5 GHz channel in the data word) during unassociated scans (#69,
+// runmain's finding). iwm and iwn keep probeChannel: their firmware is asked per channel by the driver.
+inline bool umacScanSelectsSsid(bool active) {
+    return active;
 }
 
 struct ScanRequest {

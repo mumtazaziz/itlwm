@@ -422,7 +422,31 @@ public:
     void handleWCLEvent(int, void *);
     void handleWCLLink(bool);
     void completeWCLScan();
+    void postWCLSignal();
 private:
+    // Waiting for the command gate can block a shutdown: the framework holds the gate while it tears the
+    // interface down and waits for the driver. Every request asks this first and fails instead of waiting.
+    bool canUseCommandGate() const;
+    void keepWCLScanResult(const AirportWCL::BeaconMetadata *, size_t);
+    void clearWCLScanResults();
+    // The latest result per BSS of the scan in progress, posted again just before ScanDone.
+    struct WCLScanResultCopy {
+        uint8_t bssid[6];
+        uint8_t channel;
+        uint32_t size;
+        void *data;
+    };
+    static constexpr unsigned kWCLScanResultCopies = 96;
+    WCLScanResultCopy wclScanResults[kWCLScanResultCopies] = {};
+    unsigned wclScanResultCount = 0;
+    uint32_t wclSignalTicks = 0;
+    // The first beacon came before the four-way handshake was done, so the link status waits for the port.
+    bool wclFirstBeaconHeld = false;
+    // The name of a network that hides it, learned from a directed scan that asked for it by name.
+    uint8_t wclHiddenSsid[32] = {};
+    uint8_t wclHiddenSsidLength = 0;
+    uint8_t wclHiddenBssid[6] = {};
+    bool wclHasHiddenSsid = false;
     static IOReturn wclCommand(OSObject *, void *, void *, void *, void *);
     struct CountryUpdate;
     static void wclCountryUpdateThread(void *, void *);

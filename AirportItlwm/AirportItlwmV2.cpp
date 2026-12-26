@@ -24,6 +24,17 @@ IOCommandGate *_fCommandGate;
 
 void AirportItlwm::releaseAll()
 {
+    // First, while the command gate the power calls use still exists.
+    unregistPM();
+    // The watchdog uses the HAL and the gate, both released below.
+    if (watchdogTimer) {
+        watchdogTimer->cancelTimeout();
+        if (fWatchdogWorkLoop)
+            fWatchdogWorkLoop->removeEventSource(watchdogTimer);
+        watchdogTimer->release();
+        watchdogTimer = NULL;
+    }
+    OSSafeReleaseNULL(fWatchdogWorkLoop);
 #ifdef AIRPORT_WCL
     if (fNetIf)
         static_cast<AirportItlwmSkywalkInterface *>(fNetIf)->stopWCL();
@@ -69,18 +80,9 @@ void AirportItlwm::releaseAll()
             scanSource->release();
             scanSource = NULL;
         }
-        if (fWatchdogWorkLoop && watchdogTimer) {
-            watchdogTimer->cancelTimeout();
-            fWatchdogWorkLoop->removeEventSource(watchdogTimer);
-            watchdogTimer->release();
-            watchdogTimer = NULL;
-            fWatchdogWorkLoop->release();
-            fWatchdogWorkLoop = NULL;
-        }
         _fWorkloop->release();
         _fWorkloop = NULL;
     }
-    unregistPM();
 }
 
 void AirportItlwm::
@@ -115,8 +117,14 @@ eventHandler(struct ieee80211com *ic, int msgCode, void *data)
 
 void AirportItlwm::watchdogAction(IOTimerEventSource *timer)
 {
+    if (!fHalService)
+        return;
     struct _ifnet *ifp = &fHalService->get80211Controller()->ic_ac.ac_if;
     (*ifp->if_watchdog)(ifp);
+#ifdef AIRPORT_WCL
+    if (fNetIf)
+        static_cast<AirportItlwmSkywalkInterface *>(fNetIf)->postWCLSignal();
+#endif
 
     watchdogTimer->setTimeoutMS(kWatchDogTimerPeriod);
 }
@@ -154,7 +162,13 @@ IOService* AirportItlwm::probe(IOService *provider, SInt32 *score)
         return NULL;
     }
     pciNub = wrapper->pciNub;
-    fHalService = wrapper->fHalService;
+    // The wrapper keeps its own reference; this one is ours, released in releaseAll or free.
+    if (fHalService != wrapper->fHalService) {
+        OSSafeReleaseNULL(fHalService);
+        fHalService = wrapper->fHalService;
+        if (fHalService)
+            fHalService->retain();
+    }
     if (!pciNub || !fHalService) {
         XYLog("%s Not a valid IOPCIEDeviceWrapper instance\n", __FUNCTION__);
         return NULL;
@@ -263,6 +277,31 @@ initCCLogs()
     return driverLogPipe && driverDataPathPipe && driverSnapshotsPipe && driverFaultReporter;
 }
 
+// A start that fails after the HAL was attached: undo it in the order stop() uses.
+bool AirportItlwm::failStart(IOService *provider, bool skywalkAttached)
+{
+#ifdef AIRPORT_WCL
+    if (fNetIf)
+        static_cast<AirportItlwmSkywalkInterface *>(fNetIf)->stopWCL();
+#endif
+    super::stop(provider);
+    fHalService->detach(pciNub);
+    if (bsdInterface) {
+        ether_ifdetach(&fHalService->get80211Controller()->ic_ac.ac_if);
+        detachInterface(bsdInterface, true);
+        OSSafeReleaseNULL(bsdInterface);
+    }
+    if (fNetIf) {
+        if (skywalkAttached)
+            detachInterface(fNetIf, true);
+        else
+            fNetIf->detach(this);
+        OSSafeReleaseNULL(fNetIf);
+    }
+    releaseAll();
+    return false;
+}
+
 bool AirportItlwm::start(IOService *provider)
 {
 #if __IO80211_TARGET == __MAC_15_2
@@ -295,22 +334,24 @@ bool AirportItlwm::start(IOService *provider)
     if (pciNub->requestPowerDomainState(kIOPMPowerOn,
                                         (IOPowerConnection *) getParentEntry(gIOPowerPlane), IOPMLowestState) != IOPMNoErr) {
         super::stop(provider);
+        releaseAll();
         return false;
     }
     if (initPCIPowerManagment(pciNub) == false) {
-        super::stop(pciNub);
+        super::stop(provider);
+        releaseAll();
         return false;
     }
     if (_fWorkloop == NULL) {
         XYLog("No _fWorkloop!!\n");
-        super::stop(pciNub);
+        super::stop(provider);
         releaseAll();
         return false;
     }
     _fCommandGate = IOCommandGate::commandGate(this, (IOCommandGate::Action)AirportItlwm::tsleepHandler);
     if (_fCommandGate == 0) {
         XYLog("No command gate!!\n");
-        super::stop(pciNub);
+        super::stop(provider);
         releaseAll();
         return false;
     }
@@ -319,6 +360,7 @@ bool AirportItlwm::start(IOService *provider)
     if (!createMediumTables(&primaryMedium) ||
         !setCurrentMedium(primaryMedium) || !setSelectedMedium(primaryMedium)) {
         XYLog("setup medium fail\n");
+        super::stop(provider);
         releaseAll();
         return false;
     }
@@ -338,33 +380,30 @@ bool AirportItlwm::start(IOService *provider)
 
     if (!fHalService->attach(pciNub)) {
         XYLog("attach fail\n");
-        super::stop(pciNub);
+        super::stop(provider);
         releaseAll();
         return false;
     }
-    fWatchdogWorkLoop = IOWorkLoop::workLoop();
+    // The watchdog runs on the main work loop, so its action holds the same gate as the interrupt
+    // and request paths. On a separate loop it touched driver and 802.11 state (sc_tx_timer, state
+    // changes, link quality) while those ran.
+    fWatchdogWorkLoop = _fWorkloop;
+    if (fWatchdogWorkLoop)
+        fWatchdogWorkLoop->retain();
     if (fWatchdogWorkLoop == NULL) {
         XYLog("init watchdog workloop fail\n");
-        fHalService->detach(pciNub);
-        super::stop(pciNub);
-        releaseAll();
-        return false;
+        return failStart(provider);
     }
     watchdogTimer = IOTimerEventSource::timerEventSource(this, OSMemberFunctionCast(IOTimerEventSource::Action, this, &AirportItlwm::watchdogAction));
     if (!watchdogTimer) {
         XYLog("init watchdog fail\n");
-        fHalService->detach(pciNub);
-        super::stop(pciNub);
-        releaseAll();
-        return false;
+        return failStart(provider);
     }
     fWatchdogWorkLoop->addEventSource(watchdogTimer);
     scanSource = IOTimerEventSource::timerEventSource(this, &fakeScanDone);
 #ifdef AIRPORT_WCL
     if (!scanSource || _fWorkloop->addEventSource(scanSource) != kIOReturnSuccess) {
-        super::stop(provider);
-        releaseAll();
-        return false;
+        return failStart(provider);
     }
 #else
     _fWorkloop->addEventSource(scanSource);
@@ -378,9 +417,7 @@ bool AirportItlwm::start(IOService *provider)
     if (!fNetIf->init(this)) {
 #endif
         XYLog("Skywalk interface init fail\n");
-        super::stop(provider);
-        releaseAll();
-        return false;
+        return failStart(provider);
     }
     fNetIf->setInterfaceRole(1);
     fNetIf->setInterfaceId(1);
@@ -388,22 +425,16 @@ bool AirportItlwm::start(IOService *provider)
 #ifndef AIRPORT_WCL
     if (!initCCLogs()) {
         XYLog("CCLog init fail\n");
-        super::stop(provider);
-        releaseAll();
-        return false;
+        return failStart(provider);
     }
 #endif
     if (!fNetIf->attach(this)) {
         XYLog("attach to service fail\n");
-        super::stop(provider);
-        releaseAll();
-        return false;
+        return failStart(provider);
     }
     if (!attachInterface(fNetIf, this)) {
         XYLog("attach to interface fail\n");
-        super::stop(provider);
-        releaseAll();
-        return false;
+        return failStart(provider);
     }
     if (!IONetworkController::attachInterface((IONetworkInterface **)&bsdInterface,
 #ifdef AIRPORT_WCL
@@ -413,41 +444,31 @@ bool AirportItlwm::start(IOService *provider)
 #endif
                                              )) {
         XYLog("attach to IONetworkController interface fail\n");
-        super::stop(provider);
-        releaseAll();
-        return false;
+        return failStart(provider, true);
     }
     memset(&registInfo, 0, sizeof(registInfo));
     if (!fNetIf->initRegistrationInfo(&registInfo, 1, sizeof(registInfo))) {
         XYLog("initRegistrationInfo fail\n");
-        super::stop(provider);
-        releaseAll();
-        return false;
+        return failStart(provider, true);
     }
 #ifdef AIRPORT_WCL
     fNetIf->mExpansionData->fRegistrationInfo = (struct IOSkywalkNetworkInterface::RegistrationInfo *)IOMalloc(sizeof(struct IOSkywalkNetworkInterface::RegistrationInfo));
     fNetIf->mExpansionData2->fRegistrationInfo = (struct IOSkywalkEthernetInterface::RegistrationInfo *)IOMalloc(sizeof(struct IOSkywalkEthernetInterface::RegistrationInfo));
     if (!fNetIf->mExpansionData->fRegistrationInfo || !fNetIf->mExpansionData2->fRegistrationInfo) {
-        super::stop(provider);
-        releaseAll();
-        return false;
+        return failStart(provider, true);
     }
     memcpy(fNetIf->mExpansionData->fRegistrationInfo, &registInfo, sizeof(registInfo));
     memcpy(fNetIf->mExpansionData2->fRegistrationInfo, &registInfo, sizeof(registInfo));
     if (fNetIf->getInterfaceRole() == 1)
         fNetIf->deferBSDAttach(true);
     if (!fNetIf->start(this)) {
-        super::stop(provider);
-        releaseAll();
-        return false;
+        return failStart(provider, true);
     }
 
 #else
     if (!fNetIf->initRegistrationInfo(&registInfo, 1, sizeof(registInfo))) {
         XYLog("initRegistrationInfo fail\n");
-        super::stop(provider);
-        releaseAll();
-        return false;
+        return failStart(provider, true);
     }
     fNetIf->mExpansionData->fRegistrationInfo = (struct IOSkywalkNetworkInterface::RegistrationInfo *)IOMalloc(sizeof(struct IOSkywalkNetworkInterface::RegistrationInfo));
     fNetIf->mExpansionData2->fRegistrationInfo = (struct IOSkywalkEthernetInterface::RegistrationInfo *)IOMalloc(sizeof(struct IOSkywalkEthernetInterface::RegistrationInfo));
@@ -468,9 +489,18 @@ bool AirportItlwm::start(IOService *provider)
     return true;
 }
 
+// #130: on restart or shut down macOS doesn't power the card off first, so the network was never told the Mac left.
+// Apple's driver disconnects here; the HAL sends a deauthentication when connected.
+void AirportItlwm::systemWillShutdown(IOOptionBits specifier)
+{
+    if (fHalService && (specifier == kIOMessageSystemWillRestart || specifier == kIOMessageSystemWillPowerOff))
+        fHalService->leaveNetwork();
+    super::systemWillShutdown(specifier);
+}
+
 void AirportItlwm::stop(IOService *provider)
 {
-    XYLog("%s\n", __PRETTY_FUNCTION__);XYLog("%s\n", __PRETTY_FUNCTION__);
+    XYLog("%s\n", __PRETTY_FUNCTION__);
     struct _ifnet *ifp = &fHalService->get80211Controller()->ic_ac.ac_if;
 #ifdef AIRPORT_WCL
     if (fNetIf)
@@ -545,7 +575,7 @@ IOReturn AirportItlwm::enable(IO80211SkywalkInterface *netif)
     super::enable(netif);
     _fCommandGate->enable();
     if (power_state)
-        enableAdapter(bsdInterface);
+        enableAdapterWhenPowered();
     return kIOReturnSuccess;
 }
 
@@ -872,6 +902,13 @@ IOReturn AirportItlwm::setHardwareAddress(const void *addrP, UInt32 addrBytes)
     if_setlladdr(&fHalService->get80211Controller()->ic_ac.ac_if, (const UInt8 *)addrP);
 #ifdef AIRPORT_WCL
     if (ic->ic_if.if_flags & IFF_RUNNING) {
+        // A real Mac's driver applies a new address with firmware commands and never reloads the firmware for it
+        // (AppleBCMWLANBGScanAdapter::generateAndApplyNewPrivateMACForScans, called from powerOn). The reload left
+        // macOS refusing scans for about 60 s after boot on some Macs (#130). Apply it in place where the HAL can
+        // (no station set up); restart the firmware only where it can't.
+        const IOReturn applied = fHalService->applyMacAddress();
+        if (applied == kIOReturnSuccess)
+            return kIOReturnSuccess;
         ic->ic_wcl_mac_reconfig = true;
 #else
     if (fHalService->get80211Controller()->ic_state > IEEE80211_S_INIT) {
@@ -1130,6 +1167,7 @@ setPOWER(OSObject *object,
         bool isRunning = (fHalService->get80211Controller()->ic_ac.ac_if.if_flags & IFF_RUNNING) != 0;
         if (pd->power_state[0] == 0) {
             fHalService->get80211Controller()->ic_wcl_mac_reconfig = false;
+            enableAwaitingPowerOn = false;
             changePowerStateToPriv(kPowerStateOff);
             if (fHalService->get80211Controller()->ic_ac.ac_if.if_flags & (IFF_UP | IFF_RUNNING)) {
                 net80211_ifstats(fHalService->get80211Controller());
@@ -1138,7 +1176,7 @@ setPOWER(OSObject *object,
         } else {
             changePowerStateToPriv(kPowerStateOn);
             if (!isRunning)
-                enableAdapter(bsdInterface);
+                enableAdapterWhenPowered();
         }
         power_state = (pd->power_state[0]);
     }
@@ -1151,6 +1189,7 @@ setPOWER(OSObject *object,
     if (pd->num_radios > 0) {
         bool isRunning = (fHalService->get80211Controller()->ic_ac.ac_if.if_flags & (IFF_UP | IFF_RUNNING)) != 0;
         if (pd->power_state[0] == 0) {
+            enableAwaitingPowerOn = false;
             changePowerStateToPriv(1);
             if (isRunning) {
                 net80211_ifstats(fHalService->get80211Controller());
@@ -1159,7 +1198,7 @@ setPOWER(OSObject *object,
         } else {
             changePowerStateToPriv(2);
             if (!isRunning)
-                enableAdapter(bsdInterface);
+                enableAdapterWhenPowered();
         }
         power_state = (pd->power_state[0]);
     }
@@ -1374,6 +1413,7 @@ void AirportItlwm::setPowerStateOff()
 {
     XYLog("%s\n", __FUNCTION__);
     pmPowerState = kPowerStateOff;
+    enableAwaitingPowerOn = false;
     disableAdapter(bsdInterface);
     pmPolicyMaker->acknowledgeSetPowerState();
 }
@@ -1383,4 +1423,28 @@ void AirportItlwm::setPowerStateOn()
     XYLog("%s\n", __FUNCTION__);
     pmPowerState = kPowerStateOn;
     pmPolicyMaker->acknowledgeSetPowerState();
+    // Wi-Fi was asked for while the card was still off (#38): start it now that it's powered.
+    if (enableAwaitingPowerOn && power_state) {
+        enableAwaitingPowerOn = false;
+        XYLog("%s: starting the deferred Wi-Fi enable\n", __FUNCTION__);
+        enableAdapter(bsdInterface);
+    }
+}
+
+// #38: on a full wake macOS can ask for Wi-Fi (setPOWER, or the interface's enable) a few milliseconds
+// before the power manager has powered the card back on (setPowerStateOn). The card then reads all-ones,
+// initialization fails, and nothing retried it, so Wi-Fi stayed off until it was toggled. While the
+// power state is off, remember the request instead, and start the adapter in setPowerStateOn. A power-off
+// or a Wi-Fi-off request in between drops it, so a dark wake never starts Wi-Fi. Before power management
+// is registered there is no power state to wait for, so Wi-Fi starts at once, as before.
+void AirportItlwm::enableAdapterWhenPowered()
+{
+    if (pmPolicyMaker && pmPowerState != kPowerStateOn) {
+        enableAwaitingPowerOn = true;
+        setProperty("ItlwmEnableDeferrals", ++enableDeferrals, 32);
+        XYLog("%s: power is off, starting Wi-Fi once it's on\n", __FUNCTION__);
+        return;
+    }
+    enableAwaitingPowerOn = false;
+    enableAdapter(bsdInterface);
 }

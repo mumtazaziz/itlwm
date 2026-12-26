@@ -148,6 +148,8 @@ bool ItlIwx::attach(IOPCIDevice *device)
     pci.pa_tag = device;
     pci.workloop = getMainWorkLoop();
 #ifdef AIRPORT_VTD
+    /* Off until iwx_start_hw() has reset the card: a previous driver's firmware may still be running on it. */
+    device->setBusMasterEnable(false);
     if (!prepareDma(device, 36))
         return false;
     pci.pa_dmat = dmaArena;
@@ -1281,6 +1283,101 @@ iwx_force_power_gating(struct iwx_softc *sc)
        IWX_HPM_HIPM_GEN_CFG_CR_FORCE_ACTIVE);
 }
 
+/*
+ * Record why a chip start failed: in the unified log, because kprintf does not get there, and for the first start
+ * also on the PCI device ("ItlwmStartFailure1" to "3"). Only plain registers are read; those are safe in any state.
+ */
+void ItlIwx::
+iwx_start_failed(struct iwx_softc *sc, const char *step, int err)
+{
+    char text[224], key[24];
+    
+    sc->sc_start_recorded = 1;
+    snprintf(text, sizeof(text), "%s: error %d, INT %08x mask %08x FH %08x GP %08x HWIF %08x RESET %08x PCI %08x",
+             step, err, IWX_READ(sc, IWX_CSR_INT), IWX_READ(sc, IWX_CSR_INT_MASK),
+             IWX_READ(sc, IWX_CSR_FH_INT_STATUS), IWX_READ(sc, IWX_CSR_GP_CNTRL),
+             IWX_READ(sc, IWX_CSR_HW_IF_CONFIG_REG), IWX_READ(sc, IWX_CSR_RESET),
+             sc->sc_pcitag->configRead32(kIOPCIConfigCommand));
+    IOLog("itlwm: chip start failed, try %d: %s\n", sc->sc_start_try, text);
+    if (sc->sc_start_try > 0) {
+        snprintf(key, sizeof(key), "ItlwmStartFailure%d", sc->sc_start_try);
+        sc->sc_pcitag->setProperty(key, text);
+    }
+}
+
+/*
+ * PCI function level reset: the strongest reset the card itself offers. A software reset does not clear everything
+ * another system can leave behind: after Windows the firmware did not start until the laptop was switched off.
+ * iwlwifi and the laptop's own ACPI _RST method for this card use the same reset. Memory access must be off already.
+ * Returns ENODEV when the card did not come back, ENOTSUP when it has no such reset.
+ */
+int ItlIwx::
+iwx_function_reset(struct iwx_softc *sc)
+{
+    IOPCIDevice *dev = sc->sc_pcitag;
+    const int exp = sc->sc_cap_off;
+    UInt8 msi = 0, pm = 0;
+    uint32_t head[16], msiRegs[4] = {};
+    int i, waited;
+    
+    if (!exp || !(dev->configRead32(exp + 0x04) & (1U << 28)))
+        return ENOTSUP;
+    /* The offset comes back through the pointer; the return value is the register itself. */
+    if (!dev->findPCICapability(kIOPCICapabilityIDMSI, &msi))
+        msi = 0;
+    if (!dev->findPCICapability(kIOPCICapabilityIDPowerManagement, &pm))
+        pm = 0;
+    
+    if (sc->sc_ih)
+        sc->sc_ih->disable();
+    
+    const uint16_t command = dev->configRead16(kIOPCIConfigCommand);
+    for (i = 0; i < 16; i++)
+        head[i] = dev->configRead32(i * 4);
+    const uint16_t devctl = dev->configRead16(exp + 0x08);
+    const uint16_t devctl2 = dev->configRead16(exp + 0x28);
+    const uint16_t pmcsr = pm ? dev->configRead16(pm + 4) : 0;
+    const uint16_t msiControl = msi ? dev->configRead16(msi + 2) : 0;
+    if (msi)
+        for (i = 1; i < 4; i++)
+            msiRegs[i] = dev->configRead32(msi + i * 4);
+    
+    /* No new requests, then let the open ones finish. */
+    dev->configWrite16(kIOPCIConfigCommand, kIOPCICommandInterruptDisable);
+    for (waited = 0; waited < 1000 && (dev->configRead16(exp + 0x0a) & 0x20); waited += 10)
+        IOSleep(10);
+    
+    dev->configWrite16(exp + 0x08, devctl | 0x8000);
+    IOSleep(100);
+    for (waited = 100; waited < 1100; waited += 20) {
+        const uint32_t id = dev->configRead32(kIOPCIConfigVendorID);
+        if (id == head[0])
+            break;
+        IOSleep(20);
+    }
+    if (dev->configRead32(kIOPCIConfigVendorID) != head[0])
+        return ENODEV;
+    
+    dev->configWrite16(exp + 0x08, devctl & 0x7fff);
+    dev->configWrite16(exp + 0x28, devctl2);
+    if (pm)
+        dev->configWrite16(pm + 4, pmcsr & 0x7ffc);
+    for (i = 15; i >= 3; i--)
+        dev->configWrite32(i * 4, head[i]);
+    if (msi) {
+        dev->configWrite32(msi + 4, msiRegs[1]);
+        dev->configWrite32(msi + 8, msiRegs[2]);
+        if (msiControl & 0x80)
+            dev->configWrite16(msi + 12, uint16_t(msiRegs[3]));
+        dev->configWrite16(msi + 2, msiControl);
+    }
+    dev->configWrite16(kIOPCIConfigCommand, command);
+    
+    if (sc->sc_ih)
+        sc->sc_ih->enable();
+    return 0;
+}
+
 void ItlIwx::
 iwx_clear_persistence_bit(struct iwx_softc *sc)
 {
@@ -1296,6 +1393,9 @@ iwx_clear_persistence_bit(struct iwx_softc *sc)
         
         if (wprot_val & IWX_PREG_WFPM_ACCESS) {
             XYLog("Error, can not clear persistence bit\n");
+            /* Not a failure by itself; iwlwifi gives up here, so keep a note in case the start fails later. */
+            IOLog("itlwm: the card's persistence bit is locked\n");
+            sc->sc_pcitag->setProperty("ItlwmPersistenceLocked", true);
             return;
         }
         iwx_write_prph_unlocked(sc, IWX_HPM_DEBUG,
@@ -2483,6 +2583,19 @@ iwx_dma_contig_free(struct iwx_dma_info *dma)
     dma->vaddr = NULL;
 }
 
+/* Gives the buffer up, but keeps its memory unused until bus mastering is off. */
+void ItlIwx::
+iwx_dma_contig_retire(struct iwx_dma_info *dma)
+{
+#ifdef AIRPORT_VTD
+    if (dma->mapping.arena)
+        dma->mapping.arena->retire(dma->mapping);
+    dma->vaddr = NULL;
+    dma->paddr = 0;
+    dma->size = 0;
+#endif
+}
+
 /**
  * struct iwl_rx_transfer_desc - transfer descriptor
  * @addr: ptr to free buffer start address
@@ -3217,20 +3330,32 @@ iwx_start_hw(struct iwx_softc *sc)
 #ifdef AIRPORT_VTD
     if (dmaDetaching)
         return ENXIO;
-    sc->sc_pcitag->setBusMasterEnable(true);
+    /* Firmware left running by a previous driver must not reach memory: DMA stays off until the reset. */
+    sc->sc_pcitag->setBusMasterEnable(false);
 #endif
     XYLog("%s\n", __FUNCTION__);
     int err;
     
     err = iwx_prepare_card_hw(sc);
-    if (err)
+    if (err) {
+        iwx_start_failed(sc, "take ownership", err);
         return err;
+    }
     
     iwx_clear_persistence_bit(sc);
     
     /* Reset the entire device */
     IWX_SETBITS(sc, IWX_CSR_RESET, IWX_CSR_RESET_REG_FLAG_SW_RESET);
     DELAY(5000);
+#ifdef AIRPORT_VTD
+    sc->sc_pcitag->setBusMasterEnable(true);
+#endif
+    /* The reset gives the card up; take it again before touching it, as iwlwifi does. */
+    err = iwx_prepare_card_hw(sc);
+    if (err) {
+        iwx_start_failed(sc, "take ownership after reset", err);
+        return err;
+    }
     
     if (sc->sc_device_family == IWX_DEVICE_FAMILY_22000 && sc->sc_integrated) {
         IWX_SETBITS(sc, IWX_CSR_GP_CNTRL,
@@ -3241,6 +3366,7 @@ iwx_start_hw(struct iwx_softc *sc)
                           IWX_CSR_GP_CNTRL_REG_FLAG_MAC_CLOCK_READY, 25000)) {
             XYLog("%s: timeout waiting for clock stabilization\n",
                   DEVNAME(sc));
+            iwx_start_failed(sc, "clock before power gating", ETIMEDOUT);
             return ETIMEDOUT;
         }
         
@@ -3249,11 +3375,18 @@ iwx_start_hw(struct iwx_softc *sc)
         /* Reset the entire device */
         IWX_SETBITS(sc, IWX_CSR_RESET, IWX_CSR_RESET_REG_FLAG_SW_RESET);
         DELAY(5000);
+        err = iwx_prepare_card_hw(sc);
+        if (err) {
+            iwx_start_failed(sc, "take ownership after second reset", err);
+            return err;
+        }
     }
     
     err = iwx_apm_init(sc);
-    if (err)
+    if (err) {
+        iwx_start_failed(sc, "clock", err);
         return err;
+    }
     
     iwx_init_msix_hw(sc);
     
@@ -3403,7 +3536,9 @@ iwx_nic_init(struct iwx_softc *sc)
 {
     int err;
     
-    iwx_apm_init(sc);
+    err = iwx_apm_init(sc);
+    if (err)
+        return err;
     iwx_nic_config(sc);
     
     err = iwx_nic_rx_init(sc);
@@ -3546,6 +3681,8 @@ iwx_tvqm_enable_txq(struct iwx_softc *sc, int tid, int ssn, uint32_t size)
 #ifdef AIRPORT_VTD
     bool submitted = false;
 #endif
+    bool fwQueueEnabled = false, fwQueueDisabled = false;
+    const int enableGen = sc->sc_generation;
     int i = 0;
     bus_addr_t paddr;
     int fwqid;
@@ -3655,6 +3792,7 @@ iwx_tvqm_enable_txq(struct iwx_softc *sc, int tid, int ssn, uint32_t size)
     }
 
     resp = (struct iwx_tx_queue_cfg_rsp *)pkt->data;
+    fwQueueEnabled = true;
     fwqid = le16toh(resp->queue_number);
     wr_idx = le16toh(resp->write_pointer);
     if (fwqid >= ARRAY_SIZE(sc->txq)) {
@@ -3680,11 +3818,40 @@ iwx_tvqm_enable_txq(struct iwx_softc *sc, int tid, int ssn, uint32_t size)
     iwx_free_resp(sc, &hcmd);
     return fwqid;
 fail:
-#ifdef AIRPORT_VTD
-    if (submitted)
-        sc->sc_dmat->deferRecycling();
-#endif
     iwx_free_resp(sc, &hcmd);
+    /* The firmware made the queue but we can't use it: take it back before its memory is reused. */
+    if (fwQueueEnabled && enableGen == sc->sc_generation &&
+        !(sc->sc_flags & (IWX_FLAG_SHUTDOWN | IWX_FLAG_HW_ERR))) {
+        struct iwx_tx_queue_cfg_cmd disableCmd = {
+            .sta_id = IWX_STATION_ID,
+            .tid = (uint8_t)tid,
+        };
+        struct iwx_host_cmd disableHcmd = {
+            .id = IWX_SCD_QUEUE_CFG,
+            .len = { sizeof(disableCmd), },
+            .data = { &disableCmd, },
+            .flags = IWX_CMD_WANT_RESP,
+            .resp_pkt_len = sizeof(*pkt) + sizeof(*resp),
+        };
+        if (tid >= 0 && tid < 16)
+            (void)iwx_flush_sta_tids(sc, IWX_STATION_ID, uint16_t(1U << tid));
+        if (enableGen == sc->sc_generation && iwx_send_cmd(sc, &disableHcmd) == 0) {
+            fwQueueDisabled = disableHcmd.resp_pkt &&
+                !(disableHcmd.resp_pkt->hdr.group_id & IWX_CMD_FAILED_MSK);
+            iwx_free_resp(sc, &disableHcmd);
+        }
+    }
+#ifdef AIRPORT_VTD
+    /*
+     * Only the descriptor ring and byte count table were handed to the
+     * firmware. Keep those two until bus mastering is off, instead of
+     * stopping all reuse of the 32 MB pool.
+     */
+    if (submitted && !fwQueueDisabled) {
+        iwx_dma_contig_retire(&ring->desc_dma);
+        iwx_dma_contig_retire(&ring->bc_tbl);
+    }
+#endif
 #ifndef AIRPORT_VTD
     iwx_reset_tx_ring(sc, ring);
 #endif
@@ -4903,15 +5070,31 @@ iwx_load_firmware(struct iwx_softc *sc)
         err = iwx_ctxt_info_init(sc, fws);
     if (err) {
         XYLog("%s: could not init context info\n", DEVNAME(sc));
+        iwx_start_failed(sc, "hand over firmware", err);
         return err;
     }
     
-    err = iwx_wait_notification(sc, &sc->sc_uc.uc_intr, 1, 1000);
+    err = iwx_wait_notification(sc, &sc->sc_uc.uc_intr, 1, 3000);
     if (err == ENXIO)
         return err;
     if (!err && !sc->sc_uc.uc_ok)
         err = EIO;
     if (err || !sc->sc_uc.uc_ok) {
+        /* Before anything is stopped: the registers show whether the firmware ran and only its interrupt was lost. */
+        iwx_start_failed(sc, "wait for firmware", err);
+        if (sc->sc_start_try > 0 && iwx_nic_lock(sc)) {
+            char text[160], key[24];
+            snprintf(text, sizeof(text), "SecBoot %08x %08x, UMAC PC %08x, LMAC PC %08x, HPM %08x, WPROT %08x",
+                     iwx_read_umac_prph(sc, IWX_UMAG_SB_CPU_1_STATUS),
+                     iwx_read_umac_prph(sc, IWX_UMAG_SB_CPU_2_STATUS),
+                     iwx_read_umac_prph(sc, IWX_UREG_UMAC_CURRENT_PC),
+                     iwx_read_umac_prph(sc, IWX_UREG_LMAC1_CURRENT_PC),
+                     iwx_read_umac_prph(sc, IWX_HPM_DEBUG),
+                     iwx_read_umac_prph(sc, IWX_PREG_PRPH_WPROT_22000));
+            iwx_nic_unlock(sc);
+            snprintf(key, sizeof(key), "ItlwmStartFirmware%d", sc->sc_start_try);
+            sc->sc_pcitag->setProperty(key, text);
+        }
 #ifdef AIRPORT_VTD
         sc->sc_dmat->deferRecycling();
 #endif
@@ -7188,6 +7371,128 @@ iwx_tx(struct iwx_softc *sc, mbuf_t m, struct ieee80211_node *ni, int ac)
     return 0;
 }
 
+#ifdef AIRPORT_WCL
+// HAL: the station MAC address the interface now has (ac_enaddr, set by AirportItlwm::setHardwareAddress), applied
+// without restarting the firmware, as Apple's Broadcom driver applies its private scan addresses (#130). Only while
+// no station is set up (no MAC context, state INIT or SCAN): the firmware then holds our address only in the probe
+// request of each scan (built from ic_myaddr when the scan starts) and, without the reduced scan config, in the scan
+// config, sent again here. A join adds the MAC context with ic_myaddr. Anything else: kIOReturnUnsupported, and the
+// caller restarts the firmware as before.
+// WCL calls this from its own thread: everything here runs on the work loop, like iwx_init and iwx_stop.
+IOReturn ItlIwx::
+applyMacAddress()
+{
+    IOWorkLoop *loop = getMainWorkLoop();
+    IOCommandGate *gate = getMainCommandGate();
+    if (!loop || !gate)
+        return kIOReturnUnsupported;
+    if (!loop->inGate())
+        return gate->runAction(
+            [](OSObject *, void *arg0, void *, void *, void *) -> IOReturn {
+                return static_cast<ItlIwx *>(arg0)->applyMacAddress();
+            }, this);
+    struct iwx_softc *sc = &com;
+    struct ieee80211com *ic = &sc->sc_ic;
+    struct _ifnet *ifp = IC2IFP(ic);
+    if (!(ifp->if_flags & IFF_RUNNING) || ic->ic_state > IEEE80211_S_SCAN ||
+        (sc->sc_flags & (IWX_FLAG_MAC_ACTIVE | IWX_FLAG_STA_ACTIVE | IWX_FLAG_HW_ERR | IWX_FLAG_SHUTDOWN |
+                         IWX_FLAG_RFKILL)))
+        return kIOReturnUnsupported;
+    const bool legacyConfig = !isset(sc->sc_ucode_api, IWX_UCODE_TLV_API_REDUCED_SCAN_CONFIG);
+    // The scan config isn't replaced under a running scan.
+    if (legacyConfig && (sc->sc_flags & (IWX_FLAG_SCANNING | IWX_FLAG_BGSCAN)))
+        return kIOReturnUnsupported;
+    uint8_t previous[ETHER_ADDR_LEN];
+    IEEE80211_ADDR_COPY(previous, ic->ic_myaddr);
+    IEEE80211_ADDR_COPY(ic->ic_myaddr, ((struct arpcom *)ifp)->ac_enaddr);
+    // The scan config command sleeps with the gate released. A firmware restart meanwhile (a new generation)
+    // takes the address from ac_enaddr itself when it starts again, so nothing is rolled back over it.
+    const int generation = sc->sc_generation;
+    if (legacyConfig && iwx_config_legacy_umac_scan(sc) != 0 && generation == sc->sc_generation) {
+        IEEE80211_ADDR_COPY(ic->ic_myaddr, previous);
+        return kIOReturnUnsupported;
+    }
+    return kIOReturnSuccess;
+}
+#endif
+
+// #130: the driver used to stop the firmware without telling the network, so the router kept the old connection.
+// With protected management frames on, it then answered the next association from the same address with status 30
+// ("try again later") for a few seconds after every reboot. Linux (on interface down) and Apple's driver
+// disconnect first. A deauthentication goes out while connected, and the firmware gets up to 100 ms to send it.
+static uint32_t itlLeaveSent, itlLeaveProtected, itlLeaveDrained, itlLeaveTimedOut;
+static int itlLeaveWait;
+// While one leave waits for its deauthentication with the gate released, another caller (a second iwx_stop, or
+// systemWillShutdown) gets no second deauthentication and no nested wait.
+static bool itlLeaving;
+
+void ItlIwx::
+leaveNetwork()
+{
+    IOWorkLoop *loop = getMainWorkLoop();
+    IOCommandGate *gate = getMainCommandGate();
+    if (!loop || !gate)
+        return;
+    if (!loop->inGate()) {
+        gate->runAction(
+            // The gate belongs to the controller, so the HAL comes in arg0 (the first argument is the controller).
+            [](OSObject *, void *arg0, void *, void *, void *) -> IOReturn {
+                static_cast<ItlIwx *>(arg0)->leaveNetwork();
+                return kIOReturnSuccess;
+            }, this);
+        return;
+    }
+    iwx_leave_bss(&com);
+}
+
+void ItlIwx::
+iwx_leave_bss(struct iwx_softc *sc)
+{
+    struct ieee80211com *ic = &sc->sc_ic;
+    struct ieee80211_node *ni = ic->ic_bss;
+    struct _ifnet *ifp = IC2IFP(ic);
+    const int qid = sc->first_data_qid;
+    if (itlLeaving || ic->ic_opmode != IEEE80211_M_STA || ic->ic_state != IEEE80211_S_RUN || !ni ||
+        !ni->ni_port_valid || !(ifp->if_flags & IFF_RUNNING) || !(sc->sc_flags & IWX_FLAG_STA_ACTIVE) ||
+        (sc->sc_flags & (IWX_FLAG_HW_ERR | IWX_FLAG_RFKILL | IWX_FLAG_SHUTDOWN)) || qid < 0 ||
+        qid >= int(nitems(sc->txq)))
+        return;
+    // macOS runs the handshake, so net80211 never turns on protection for the management frames it sends (its own
+    // supplicant does once the keys are in). With protected management frames negotiated the router drops an
+    // unprotected deauthentication, so this one is protected with the pairwise key, as a real Mac's is.
+    const uint32_t saved = ni->ni_flags;
+    const bool protect = (ni->ni_flags & IEEE80211_NODE_MFP) &&
+        (ni->ni_flags & IEEE80211_NODE_TXRXPROT) == IEEE80211_NODE_TXRXPROT &&
+        ni->ni_pairwise_key.k_cipher == IEEE80211_CIPHER_CCMP;
+    if (protect)
+        ni->ni_flags |= IEEE80211_NODE_TXMGMTPROT;
+    IEEE80211_SEND_MGMT(ic, ni, IEEE80211_FC0_SUBTYPE_DEAUTH, IEEE80211_REASON_AUTH_LEAVE);
+    ni->ni_flags = (ni->ni_flags & ~IEEE80211_NODE_TXMGMTPROT) | (saved & IEEE80211_NODE_TXMGMTPROT);
+    ++itlLeaveSent;
+    if (protect)
+        ++itlLeaveProtected;
+    // TX completions run while the gate is released.
+    const int generation = sc->sc_generation;
+    uint64_t limit = 0;
+    clock_interval_to_deadline(100, kMillisecondScale, &limit);
+    bool drained = !sc->txq[qid].queued;
+    itlLeaving = true;
+    while (!drained && generation == sc->sc_generation) {
+        AbsoluteTime step;
+        clock_interval_to_deadline(5, kMillisecondScale, reinterpret_cast<uint64_t *>(&step));
+        if (*reinterpret_cast<const uint64_t *>(&step) > limit)
+            break;
+        (void)getMainCommandGate()->commandSleep(&itlLeaveWait, step, THREAD_UNINT);
+        drained = !sc->txq[qid].queued;
+    }
+    itlLeaving = false;
+    ++(drained ? itlLeaveDrained : itlLeaveTimedOut);
+    char text[96];
+    snprintf(text, sizeof(text), "deauth sent %u (protected %u); sent in time %u, timed out %u", itlLeaveSent,
+             itlLeaveProtected, itlLeaveDrained, itlLeaveTimedOut);
+    IORegistryEntry::getRegistryRoot()->setProperty("ItlwmLeaveNetwork", text);
+}
+
 int ItlIwx::
 iwx_flush_sta_tids(struct iwx_softc *sc, int sta_id, uint16_t tids)
 {
@@ -7718,8 +8023,7 @@ iwx_umac_scan_fill_channels(struct iwx_softc *sc,
         }
         
 #ifdef AIRPORT_WCL
-        if (AirportWCL::probeChannel(n_ssids != 0,
-                c->ic_flags & IEEE80211_CHAN_PASSIVE, c->ic_flags & IEEE80211_CHAN_DFS))
+        if (AirportWCL::umacScanSelectsSsid(n_ssids != 0))
 #else
         if (n_ssids != 0 && !bgscan)
 #endif
@@ -8979,6 +9283,12 @@ iwx_scan(struct iwx_softc *sc)
             return err;
         }
     }
+    // A foreground scan replaces any background scan, so net80211's flag goes too. Aborting the firmware's
+    // background scan clears only the driver's own flags, and if this scan then finds nothing to join (after a
+    // disconnect, say), ieee80211_end_scan just scans again without clearing IEEE80211_F_BGSCAN. The flag then
+    // stayed set until the next firmware stop, and the WCL scan path refused every macOS scan as busy, so Wi-Fi
+    // never reconnected until it was turned off and on.
+    ic->ic_flags &= ~IEEE80211_F_BGSCAN;
     
     err = iwx_umac_scan(sc, 0);
     if (err) {
@@ -10139,8 +10449,8 @@ iwx_media_change(struct _ifnet *ifp)
     
     if ((ifp->if_flags & (IFF_UP | IFF_RUNNING)) ==
         (IFF_UP | IFF_RUNNING)) {
-        iwx_stop(ifp);
-        err = iwx_init(ifp);
+        if (iwx_stop(ifp))
+            err = iwx_init(ifp);
     }
     return err;
 }
@@ -10931,20 +11241,27 @@ iwx_start(struct _ifnet *ifp)
 #endif
 }
 
-void ItlIwx::
+/* Returns false if a newer stop and start overtook this one: the card then belongs to that start. */
+bool ItlIwx::
 iwx_stop(struct _ifnet *ifp)
 {
     if (!getMainWorkLoop()->inGate()) {
-        getMainCommandGate()->runAction(
+        return getMainCommandGate()->runAction(
             [](OSObject *, void *arg0, void *arg1, void *, void *) -> IOReturn {
                 ItlIwx *that = (ItlIwx *)arg0;
-                that->iwx_stop((struct _ifnet *)arg1);
-                return kIOReturnSuccess;
-            }, this, ifp);
-        return;
+                return that->iwx_stop((struct _ifnet *)arg1) ? kIOReturnSuccess : kIOReturnAborted;
+            }, this, ifp) == kIOReturnSuccess;
     }
 
     struct iwx_softc *sc = (struct iwx_softc *)ifp->if_softc;
+    // Wi-Fi off, sleep, or a firmware restart while connected: tell the network first (#130).
+    // The leave may wait with the gate released. If another stop ran meanwhile (a new generation) and Wi-Fi is
+    // wanted (IFF_UP), a newer start is under way or queued, and this stop must not take it down. IFF_RUNNING
+    // can't tell: it is set only once the firmware is up.
+    const int leaveGeneration = sc->sc_generation;
+    iwx_leave_bss(sc);
+    if (leaveGeneration != sc->sc_generation && (ifp->if_flags & IFF_UP))
+        return false;
     struct ieee80211com *ic = &sc->sc_ic;
     struct iwx_node *in = (struct iwx_node *)ic->ic_bss;
     int i, s = splnet();
@@ -11016,6 +11333,7 @@ iwx_stop(struct _ifnet *ifp)
     sc->sc_flags &= ~IWX_FLAG_SHUTDOWN;
     
     splx(s);
+    return true;
 }
 
 void ItlIwx::
@@ -11099,8 +11417,8 @@ iwx_ioctl(struct _ifnet *ifp, u_long cmd, caddr_t data)
         err = 0;
         if ((ifp->if_flags & (IFF_UP | IFF_RUNNING)) ==
             (IFF_UP | IFF_RUNNING)) {
-            that->iwx_stop(ifp);
-            err = that->iwx_init(ifp);
+            if (that->iwx_stop(ifp))
+                err = that->iwx_init(ifp);
         }
     }
     
@@ -13361,29 +13679,68 @@ iwx_preinit(struct iwx_softc *sc)
     int err, generation = sc->sc_generation;
     static int attached;
     
-    err = iwx_prepare_card_hw(sc);
-    if (err) {
-        XYLog("%s: could not initialize hardware\n", DEVNAME(sc));
-        return err;
-    }
-    
     if (attached) {
+        err = iwx_prepare_card_hw(sc);
+        if (err) {
+            XYLog("%s: could not initialize hardware\n", DEVNAME(sc));
+            return err;
+        }
         /* Update MAC in case the upper layers changed it. */
         IEEE80211_ADDR_COPY(sc->sc_ic.ic_myaddr,
                             ((struct arpcom *)ifp)->ac_enaddr);
         return 0;
     }
     
-    err = iwx_start_hw(sc);
-    if (err) {
-        XYLog("%s: could not initialize hardware\n", DEVNAME(sc));
-        return err;
+    /*
+     * This first start happens once, while the driver attaches: a failure here meant no Wi-Fi until the next boot.
+     * Like iwlwifi (IWL_MAX_INIT_RETRY), try up to two more times, each after a full stop and a function reset.
+     */
+    {
+        char text[128];
+        snprintf(text, sizeof(text), "INT %08x GP %08x HWIF %08x RESET %08x PCI %08x",
+                 IWX_READ(sc, IWX_CSR_INT), IWX_READ(sc, IWX_CSR_GP_CNTRL),
+                 IWX_READ(sc, IWX_CSR_HW_IF_CONFIG_REG), IWX_READ(sc, IWX_CSR_RESET),
+                 sc->sc_pcitag->configRead32(kIOPCIConfigCommand));
+        sc->sc_pcitag->setProperty("ItlwmStartFound", text);
     }
-    
-    err = iwx_run_init_mvm_ucode(sc, 1);
-    if (generation != sc->sc_generation)
-        return ENXIO;
-    iwx_stop_device(sc);
+    for (sc->sc_start_try = 1; ; sc->sc_start_try++) {
+        AbsoluteTime begin, end;
+        uint64_t ns;
+        clock_get_uptime(&begin);
+        sc->sc_start_recorded = 0;
+        err = iwx_start_hw(sc);
+        if (!err) {
+            err = iwx_run_init_mvm_ucode(sc, 1);
+            if (generation != sc->sc_generation)
+                return ENXIO;
+            if (err && !sc->sc_start_recorded)
+                iwx_start_failed(sc, "set up firmware", err);
+        }
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        iwx_stop_device(sc);
+        clock_get_uptime(&end);
+        SUB_ABSOLUTETIME(&end, &begin);
+        absolutetime_to_nanoseconds(end, &ns);
+        /* On the PCI device, which stays in the registry when the attach fails. */
+        sc->sc_pcitag->setProperty("ItlwmStartTries", sc->sc_start_try, 32);
+        sc->sc_pcitag->setProperty("ItlwmStartLastTryMs", ns / NSEC_PER_MSEC, 32);
+        sc->sc_pcitag->setProperty("ItlwmStartResult", err ? "failed" : "started");
+        IOLog("itlwm: chip start, try %d: %s, error %d, %llu ms\n", sc->sc_start_try,
+              err ? "failed" : "started", err, ns / NSEC_PER_MSEC);
+        if (!err || err == ENXIO || sc->sc_start_try > 2)
+            break;
+        int resetErr = iwx_function_reset(sc);
+        sc->sc_pcitag->setProperty("ItlwmStartReset", resetErr, 32);
+        IOLog("itlwm: function reset after try %d: %d\n", sc->sc_start_try, resetErr);
+        if (generation != sc->sc_generation)
+            return ENXIO;
+        if (resetErr == ENODEV)
+            break;
+        if (resetErr)
+            IOSleep(100);
+    }
+    sc->sc_start_try = 0;
     if (err)
         return err;
     
@@ -13466,7 +13823,9 @@ iwx_attach(struct iwx_softc *sc, struct pci_attach_args *pa)
 
     /* Enable bus-mastering and hardware bug workaround. */
     reg = pci_conf_read(sc->sc_pct, sc->sc_pcitag, PCI_COMMAND_STATUS_REG);
+#ifndef AIRPORT_VTD
     reg |= PCI_COMMAND_MASTER_ENABLE;
+#endif
     /* if !MSI */
     if (reg & PCI_COMMAND_INTERRUPT_DISABLE) {
         reg &= ~PCI_COMMAND_INTERRUPT_DISABLE;
@@ -13842,9 +14201,12 @@ iwx_init_task(void *arg1)
         return;
     }
     
-    if (ifp->if_flags & IFF_RUNNING)
-        that->iwx_stop(ifp);
-    else
+    if (ifp->if_flags & IFF_RUNNING) {
+        if (!that->iwx_stop(ifp)) {
+            splx(s);
+            return;
+        }
+    } else
         sc->sc_flags &= ~IWX_FLAG_HW_ERR;
     
     if (!fatal && (ifp->if_flags & (IFF_UP | IFF_RUNNING)) == IFF_UP)
@@ -13900,7 +14262,9 @@ iwx_activate(struct iwx_softc *sc, int act)
     switch (act) {
         case DVACT_QUIESCE:
             /* Also cancel a firmware load that has not reached IFF_RUNNING. */
-            iwx_stop(ifp);
+            /* Wi-Fi turned on again while this waited: the stop also removed that start from the queue. */
+            if (iwx_stop(ifp) && (ifp->if_flags & IFF_UP))
+                task_add(systq, &sc->init_task);
             break;
         case DVACT_RESUME:
             err = iwx_resume(sc);

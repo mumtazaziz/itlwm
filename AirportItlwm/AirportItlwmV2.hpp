@@ -82,6 +82,7 @@ public:
     virtual IOService* probe(IOService* provider, SInt32* score) override;
     virtual bool start(IOService *provider) override;
     virtual void stop(IOService *provider) override;
+    virtual void systemWillShutdown(IOOptionBits specifier) override;
     virtual IOReturn enable(IO80211SkywalkInterface *netif) AIRPORT_LEGACY_OVERRIDE;
     virtual IOReturn disable(IO80211SkywalkInterface *netif) AIRPORT_LEGACY_OVERRIDE;
     virtual IOReturn setHardwareAddress(const void *addr, UInt32 addrBytes) override;
@@ -217,6 +218,7 @@ public:
     void setPowerStateOn(void);
     void unregistPM();
     bool initPCIPowerManagment(IOPCIDevice *provider);
+    bool failStart(IOService *provider, bool skywalkAttached = false);
 
     FUNC_IOCTL_GET(CARD_CAPABILITIES, apple80211_capability_data)
     FUNC_IOCTL(POWER, apple80211_power_data)
@@ -255,7 +257,11 @@ public:
     thread_call_t powerOnThreadCall;
     thread_call_t powerOffThreadCall;
     UInt32 pmPowerState;
-    IOService *pmPolicyMaker;
+    // Wi-Fi was asked to start while the card's power was still off (#38); started in setPowerStateOn.
+    bool enableAwaitingPowerOn = false;
+    uint32_t enableDeferrals = 0;
+    void enableAdapterWhenPowered();
+    IOService *pmPolicyMaker = nullptr;
     UInt8 pmPCICapPtr;
     bool magicPacketEnabled;
     bool magicPacketSupported;

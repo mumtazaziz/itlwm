@@ -153,11 +153,13 @@ public:
     IOReturn enable(IONetworkInterface *netif) override;
     IOReturn disable(IONetworkInterface *netif) override;
     virtual struct ieee80211com *get80211Controller() override;
+    void leaveNetwork() override;
 #ifdef AIRPORT_WCL
     IOReturn setScanHomeAwayTime(uint32_t milliseconds) override {
         com.sc_ic.ic_wcl_scan_away_time_ms = milliseconds;
         return kIOReturnSuccess;
     }
+    IOReturn applyMacAddress() override;
 #endif
     
     static bool intrFilter(OSObject *object, IOFilterInterruptEventSource *src);
@@ -244,6 +246,7 @@ public:
     int    iwx_dma_contig_alloc(bus_dma_tag_t, struct iwx_dma_info *, bus_size_t,
             bus_size_t);
     void    iwx_dma_contig_free(struct iwx_dma_info *);
+    void    iwx_dma_contig_retire(struct iwx_dma_info *);
     int    iwx_alloc_rx_ring(struct iwx_softc *, struct iwx_rx_ring *);
     void    iwx_disable_rx_dma(struct iwx_softc *);
     void    iwx_reset_rx_ring(struct iwx_softc *, struct iwx_rx_ring *);
@@ -262,6 +265,8 @@ public:
     int    iwx_set_hw_ready(struct iwx_softc *);
     int    iwx_prepare_card_hw(struct iwx_softc *);
     void    iwx_force_power_gating(struct iwx_softc *);
+    void    iwx_start_failed(struct iwx_softc *, const char *, int);
+    int     iwx_function_reset(struct iwx_softc *);
     void    iwx_clear_persistence_bit(struct iwx_softc *);
     void    iwx_apm_config(struct iwx_softc *);
     int    iwx_apm_init(struct iwx_softc *);
@@ -454,7 +459,8 @@ public:
     int    iwx_init_hw(struct iwx_softc *);
     int    iwx_init(struct _ifnet *);
     static void    iwx_start(struct _ifnet *);
-    void    iwx_stop(struct _ifnet *);
+    bool    iwx_stop(struct _ifnet *);
+    void    iwx_leave_bss(struct iwx_softc *);
     static void    iwx_watchdog(struct _ifnet *);
     static int    iwx_ioctl(struct _ifnet *, u_long, caddr_t);
     const char *iwx_desc_lookup(uint32_t);

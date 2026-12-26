@@ -99,6 +99,13 @@ static int ieeeChanFlag2apple(int flags, int bw)
 void AirportItlwmSkywalkInterface::associateSSID(uint8_t *ssid, uint32_t ssid_len, const struct ether_addr &bssid, uint32_t authtype_lower, uint32_t authtype_upper, uint8_t *key, uint32_t key_len, int key_index)
 {
     struct ieee80211com *ic = fHalService->get80211Controller();
+    // Caller lengths are copied into fixed fields below: the SSID into 32 bytes, the PSK as 32 bytes,
+    // and the WEP key index into a 4-entry array. Refuse anything that doesn't fit.
+    if (!ic || (ssid_len && !ssid) || ssid_len > IEEE80211_NWID_LEN || key_len > APPLE80211_KEY_BUFF_LEN ||
+        (key_len && !key) || key_index < 0 || key_index >= IEEE80211_WEP_NKID) {
+        XYLog("%s: refused, ssid_len=%u key_len=%u key_index=%d\n", __FUNCTION__, ssid_len, key_len, key_index);
+        return;
+    }
     
     ieee80211_disable_rsn(ic);
     ieee80211_disable_wep(ic);
@@ -335,6 +342,8 @@ getAUTH_TYPE(struct apple80211_authtype_data *ad)
 IOReturn AirportItlwmSkywalkInterface::
 setAUTH_TYPE(struct apple80211_authtype_data *ad)
 {
+    if (!ad)
+        return kIOReturnBadArgument;
     current_authtype_lower = ad->authtype_lower;
     current_authtype_upper = ad->authtype_upper;
     return kIOReturnSuccess;
@@ -766,7 +775,14 @@ getNSS(struct apple80211_nss_data *data)
 IOReturn AirportItlwmSkywalkInterface::
 setASSOCIATE(struct apple80211_assoc_data *ad)
 {
-    XYLog("%s [%s] mode=%d ad_auth_lower=%d ad_auth_upper=%d rsn_ie_len=%d%s%s%s%s%s%s%s\n", __FUNCTION__, ad->ad_ssid, ad->ad_mode, ad->ad_auth_lower, ad->ad_auth_upper, ad->ad_rsn_ie_len,
+    // Joins normally come through setWCL_ASSOCIATE, whose decoder bounds every length. This legacy
+    // entry point used to read and copy caller lengths unchecked; check them before anything else.
+    if (!ad)
+        return kIOReturnBadArgument;
+    if (ad->ad_ssid_len > APPLE80211_MAX_SSID_LEN || ad->ad_key.key_len > APPLE80211_KEY_BUFF_LEN ||
+        ad->ad_key.key_index >= IEEE80211_WEP_NKID || size_t(ad->ad_rsn_ie[1]) + 2 > APPLE80211_MAX_RSN_IE_LEN)
+        return kIOReturnBadArgument;
+    XYLog("%s [%.*s] mode=%d ad_auth_lower=%d ad_auth_upper=%d rsn_ie_len=%d%s%s%s%s%s%s%s\n", __FUNCTION__, int(ad->ad_ssid_len), ad->ad_ssid, ad->ad_mode, ad->ad_auth_lower, ad->ad_auth_upper, ad->ad_rsn_ie_len,
           (ad->ad_flags & 2) ? ", Instant Hotspot" : "",
           (ad->ad_flags & 4) ? ", Auto Instant Hotspot" : "",
           (ad->ad_rsn_ie[APPLE80211_MAX_RSN_IE_LEN] & 1) ? ", don't disassociate" : "",
@@ -778,9 +794,6 @@ setASSOCIATE(struct apple80211_assoc_data *ad)
     struct apple80211_rsn_ie_data rsn_ie_data;
     struct apple80211_authtype_data auth_type_data;
     struct ieee80211com *ic = fHalService->get80211Controller();
-
-    if (!ad)
-        return kIOReturnError;
     
     if (ic->ic_state < IEEE80211_S_SCAN)
         return kIOReturnSuccess;
@@ -981,15 +994,15 @@ static int convertNodeToScanResult(ItlHalService *fHalService, struct ieee80211_
     bzero(result, sizeof(*result));
     result->version = APPLE80211_VERSION;
     if (fNextNodeToSend->ni_rsnie_tlv && fNextNodeToSend->ni_rsnie_tlv_len > 0) {
-        result->asr_ie_len = fNextNodeToSend->ni_rsnie_tlv_len;
-        memcpy(result->asr_ie_data, fNextNodeToSend->ni_rsnie_tlv, MIN(result->asr_ie_len, sizeof(result->asr_ie_data)));
+        result->asr_ie_len = MIN(fNextNodeToSend->ni_rsnie_tlv_len, sizeof(result->asr_ie_data));
+        memcpy(result->asr_ie_data, fNextNodeToSend->ni_rsnie_tlv, result->asr_ie_len);
     } else {
         result->asr_ie_len = 0;
     }
     result->asr_beacon_int = fNextNodeToSend->ni_intval;
+    result->asr_nrates = MIN(fNextNodeToSend->ni_rates.rs_nrates, ARRAY_SIZE(result->asr_rates));
     for (int i = 0; i < result->asr_nrates; i++ )
         result->asr_rates[i] = fNextNodeToSend->ni_rates.rs_rates[i];
-    result->asr_nrates = fNextNodeToSend->ni_rates.rs_nrates;
     result->asr_age = (uint32_t)(airport_up_time() - fNextNodeToSend->ni_age_ts);
     result->asr_cap = fNextNodeToSend->ni_capinfo;
     result->asr_channel.version = APPLE80211_VERSION;
@@ -998,7 +1011,7 @@ static int convertNodeToScanResult(ItlHalService *fHalService, struct ieee80211_
     result->asr_noise = -fHalService->getDriverInfo()->getBSSNoise();
     result->asr_rssi = -(0 - IWM_MIN_DBM - fNextNodeToSend->ni_rssi);
     memcpy(result->asr_bssid, fNextNodeToSend->ni_bssid, IEEE80211_ADDR_LEN);
-    result->asr_ssid_len = fNextNodeToSend->ni_esslen;
+    result->asr_ssid_len = MIN(fNextNodeToSend->ni_esslen, sizeof(result->asr_ssid));
     if (result->asr_ssid_len != 0)
         memcpy(&result->asr_ssid, fNextNodeToSend->ni_essid, result->asr_ssid_len);
     return 0;
@@ -1025,6 +1038,18 @@ getCOLOCATED_NETWORK_SCOPE_ID(apple80211_colocated_network_scope_id *as)
 IOReturn AirportItlwmSkywalkInterface::
 getSCAN_RESULT(struct apple80211_scan_result *sr)
 {
+    /* The node may have been freed since the last call: look for its address, never read through it. */
+    if (fNextNodeToSend != NULL) {
+        struct ieee80211_node *ni;
+        RB_FOREACH(ni, ieee80211_tree, &fHalService->get80211Controller()->ic_tree)
+            if (ni == fNextNodeToSend)
+                break;
+        if (ni == NULL) {
+            fNextNodeToSend = NULL;
+            fScanResultWrapping = false;
+            return 5;
+        }
+    }
     if (fNextNodeToSend == NULL) {
         if (fScanResultWrapping) {
             fScanResultWrapping = false;

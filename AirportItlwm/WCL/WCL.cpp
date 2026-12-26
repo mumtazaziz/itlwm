@@ -17,6 +17,12 @@
 
 extern IOCommandGate *_fCommandGate;
 
+// Sets the BSD interface's link quality metric. IO80211SkywalkInterface::setLQM is reported to be an empty
+// stub on Tahoe, which leaves en0 at "off" (-2), and push and iMessage then don't use Wi-Fi. Non-virtual,
+// exported by IOSkywalkFamily.
+extern "C" IOReturn itlReportLinkQuality(IOSkywalkNetworkInterface *, unsigned int)
+    __asm__("__ZN25IOSkywalkNetworkInterface17reportLinkQualityEj");
+
 struct AirportItlwmSkywalkInterface::CountryUpdate {
     AirportItlwmSkywalkInterface *interface;
     AirportItlwm *controller;
@@ -54,7 +60,9 @@ void AirportItlwmSkywalkInterface::wclCountryUpdateThread(void *arg, void *)
     auto update = static_cast<CountryUpdate *>(arg);
     // Native country notifications synchronously query WCL. Holding the gate
     // is necessary, but executing on the driver's workloop thread is forbidden.
-    update->gate->runAction(wclCountryUpdateGated, update);
+    // While the interface goes down the framework may hold the gate and wait for the driver.
+    if (!update->interface->wclStopping)
+        update->gate->runAction(wclCountryUpdateGated, update);
     thread_call_free(update->call);
     update->interface->release();
     update->controller->release();
@@ -83,12 +91,18 @@ bool AirportItlwmSkywalkInterface::initWCL()
     return instance->getWorkQueue()->addEventSource(joinTimer) == kIOReturnSuccess;
 }
 
+bool AirportItlwmSkywalkInterface::canUseCommandGate() const
+{
+    return !wclStopping && _fCommandGate;
+}
+
 void AirportItlwmSkywalkInterface::stopWCL()
 {
+    // Set before the gate is taken, so that a request that arrives now fails instead of waiting for it.
+    wclStopping = true;
     // Pending country tasks must observe shutdown under the same gate.
     if (_fCommandGate)
         _fCommandGate->runAction(stopWCLGated, this);
-    wclStopping = true;
     if (joinTimer) {
         joinTimer->cancelTimeout();
         if (joinTimer->getWorkLoop())
@@ -113,8 +127,12 @@ IOReturn AirportItlwmSkywalkInterface::stopWCLGated(
 {
     auto self = static_cast<AirportItlwmSkywalkInterface *>(arg);
     self->portAuthorized = false;
-    self->updateWCLLinkQuality(true);
-    self->wclStopping = true;
+    // Not through updateWCLLinkQuality, which does nothing once wclStopping is set.
+    if (self->wclReportedLinkQuality != -2) {
+        self->setLQM(static_cast<unsigned long long>(-2LL));
+        itlReportLinkQuality(static_cast<IOSkywalkNetworkInterface *>(self), uint32_t(-2));
+        self->wclReportedLinkQuality = -2;
+    }
     return kIOReturnSuccess;
 }
 
@@ -152,16 +170,36 @@ IOReturn AirportItlwmSkywalkInterface::updateWCLLinkQualityGated(
     if (arg1 || quality != self->wclReportedLinkQuality ||
         interface != self->wclLinkQualityInterface) {
         self->setLQM(static_cast<unsigned long long>(static_cast<long long>(quality)));
+        itlReportLinkQuality(static_cast<IOSkywalkNetworkInterface *>(self), uint32_t(quality));
         self->wclReportedLinkQuality = quality;
         self->wclLinkQualityInterface = interface;
     }
     return kIOReturnSuccess;
 }
 
+// Called every second from the watchdog, in the gate. WCL keeps the link's RSSI only from LqmUpdate, and the
+// beacon-driven update rarely runs while associated, because the firmware filters most beacons.
+void AirportItlwmSkywalkInterface::postWCLSignal()
+{
+    if (wclStopping || !portAuthorized || ++wclSignalTicks % 2)
+        return;
+    apple80211_rssi_data rssi = {};
+    if (getRSSI(&rssi) != kIOReturnSuccess || rssi.aggregate_rssi >= 0)
+        return;
+    updateWCLLinkQuality();
+#if __IO80211_TARGET != __MAC_15_2
+    // Without the snapshot and counter flags WCL stores the RSSI and stops there.
+    AirportWCL::LqmBeaconUpdate update = {};
+    AirportWCL::setBeaconRadio(update, rssi.aggregate_rssi, 0);
+    instance->postMessage(this, AirportWCL::LqmUpdate, &update, sizeof(update), true);
+#endif
+}
+
 void AirportItlwmSkywalkInterface::free()
 {
     if (joinTimer)
         stopWCL();
+    clearWCLScanResults();
     IO80211InfraProtocol::free();
 }
 
@@ -207,16 +245,22 @@ IOReturn AirportItlwmSkywalkInterface::wclCommand(OSObject *, void *a0, void *a1
 
 IOReturn AirportItlwmSkywalkInterface::setWCL_SCAN_REQ(apple80211ScanRequest *request)
 {
+    if (!canUseCommandGate())
+        return kIOReturnNotReady;
     return _fCommandGate->runAction(wclCommand, this, nullptr, request);
 }
 
 IOReturn AirportItlwmSkywalkInterface::setWCL_SCAN_ABORT(void *)
 {
+    if (!canUseCommandGate())
+        return kIOReturnNotReady;
     return _fCommandGate->runAction(wclCommand, this, reinterpret_cast<void *>(4));
 }
 
 IOReturn AirportItlwmSkywalkInterface::setWCL_ASSOCIATE(apple80211AssocCandidates *request)
 {
+    if (!canUseCommandGate())
+        return kIOReturnNotReady;
     return _fCommandGate->runAction(wclCommand, this, reinterpret_cast<void *>(1), request);
 }
 
@@ -226,11 +270,15 @@ IOReturn AirportItlwmSkywalkInterface::setWCL_JOIN_ABORT(void *)
 IOReturn AirportItlwmSkywalkInterface::setWCL_JOIN_ABORT(apple80211_wcl_abort_join *)
 #endif
 {
+    if (!canUseCommandGate())
+        return kIOReturnNotReady;
     return _fCommandGate->runAction(wclCommand, this, reinterpret_cast<void *>(2));
 }
 
 IOReturn AirportItlwmSkywalkInterface::setWCL_LEAVE_NETWORK(apple80211_leave_network *)
 {
+    if (!canUseCommandGate())
+        return kIOReturnNotReady;
     return _fCommandGate->runAction(wclCommand, this, reinterpret_cast<void *>(3));
 }
 
@@ -242,7 +290,10 @@ IOReturn AirportItlwmSkywalkInterface::beginWCLScan(apple80211ScanRequest *reque
     ieee80211com *ic = fHalService->get80211Controller();
     if (!(ic->ic_if.if_flags & IFF_RUNNING))
         return kIOReturnNotReady;
-    if (scanPending || joinPending || (ic->ic_flags & IEEE80211_F_BGSCAN))
+    // A new request while our own unassociated scan runs replaces it, as Apple's own driver does. Refusing it
+    // made a directed scan fail again and again while the long auto-join scan ran, and the join gave up.
+    const bool preempt = scanPending && !joinPending && ic->ic_state == IEEE80211_S_SCAN;
+    if (!preempt && (scanPending || joinPending || (ic->ic_flags & IEEE80211_F_BGSCAN)))
         return kIOReturnBusy;
     if (ic->ic_state == IEEE80211_S_AUTH || ic->ic_state == IEEE80211_S_ASSOC)
         return kIOReturnBusy;
@@ -255,10 +306,14 @@ IOReturn AirportItlwmSkywalkInterface::beginWCLScan(apple80211ScanRequest *reque
         if (!usable)
             return kIOReturnUnsupported;
     }
+    if (preempt)
+        finishWCLScan(kIOReturnAborted);
     scanPending = true;
     scanCompleted = false;
+    clearWCLScanResults();
+    // The pass already under way may have gone past channels the new request needs: it completes on the next.
     scanSkipCompletion = ic->ic_state == IEEE80211_S_SCAN &&
-        ((scan.type != 2 && scan.ssidLength != 0) ||
+        (preempt || (scan.type != 2 && scan.ssidLength != 0) ||
          ic->ic_wcl_scan_ssid_length != 0 || ic->ic_des_esslen != 0);
     ic->ic_wcl_scan_requested = true;
     ic->ic_wcl_scan_active = scan.type != 2;
@@ -294,7 +349,17 @@ void AirportItlwmSkywalkInterface::finishWCLScan(IOReturn status)
     scanPending = false;
     scanCompleted = false;
     scanSource->cancelTimeout();
-    fHalService->get80211Controller()->ic_wcl_scan_requested = false;
+    ieee80211com *ic = fHalService->get80211Controller();
+    ic->ic_wcl_scan_requested = false;
+    ic->ic_wcl_scan_active = false;
+    ic->ic_wcl_scan_ssid_length = 0;
+    // macOS dates a result by its arrival. For the rest of an auto-join round it asks for a scan of about 3.5 s
+    // with a maximum result age of about 0.7 s, so it drops what was heard early, often the 5 GHz network, and
+    // joins on 2.4 GHz. Posting the latest result per BSS again makes them all current at ScanDone.
+    if (status == kIOReturnSuccess)
+        for (unsigned i = 0; i < wclScanResultCount; i++)
+            instance->postMessage(this, AirportWCL::ScanResult, wclScanResults[i].data, wclScanResults[i].size, true);
+    clearWCLScanResults();
     instance->postMessage(this, AirportWCL::ScanDone, &status, sizeof(status), true);
 }
 
@@ -322,8 +387,15 @@ void AirportItlwmSkywalkInterface::publishWCLBeacon(const ieee80211_node *node, 
     metadata->ieLength = uint32_t(length);
     metadata->channelSpec = uint16_t(channel | (IEEE80211_IS_CHAN_5GHZ(node->ni_chan) ? 0xd000 : 0x1000));
     metadata->channel = channel;
-    metadata->ssidLength = node->ni_esslen;
-    memcpy(metadata->ssid, node->ni_essid, node->ni_esslen);
+    uint32_t ssidLength = node->ni_esslen;
+    const uint8_t *ssid = node->ni_essid;
+    if (ssidLength == 0 && wclHasHiddenSsid && IEEE80211_ADDR_EQ(node->ni_bssid, wclHiddenBssid)) {
+        // A hidden network's beacon carries no name. Without the one we learned macOS never lists it.
+        ssidLength = wclHiddenSsidLength;
+        ssid = wclHiddenSsid;
+    }
+    metadata->ssidLength = ssidLength;
+    memcpy(metadata->ssid, ssid, ssidLength);
     memcpy(metadata->bssid, node->ni_bssid, 6);
     metadata->rssi = IWM_MIN_DBM + node->ni_rssi;
     metadata->interval = node->ni_intval;
@@ -333,15 +405,58 @@ void AirportItlwmSkywalkInterface::publishWCLBeacon(const ieee80211_node *node, 
     metadata->ieLength = uint32_t(AirportWCL::selectWPA2TransitionMode(
         reinterpret_cast<uint8_t *>(metadata + 1), length));
     size_t messageSize = sizeof(*metadata) + metadata->ieLength;
-    if (assocNotified && IEEE80211_ADDR_EQ(node->ni_bssid, joinBSSID)) {
+    // The framework asks for the BSS information as soon as the link comes up and leaves the network if that
+    // fails ("Update Bss fail"), so it is collected from the scan on, not only after the association.
+    if ((joinPending || assocNotified) && IEEE80211_ADDR_EQ(node->ni_bssid, joinBSSID)) {
         wclBssValid = messageSize <= sizeof(wclBssInfo);
         if (wclBssValid) {
             bzero(wclBssInfo, sizeof(wclBssInfo));
             memcpy(wclBssInfo, metadata, messageSize);
         }
     }
+    // A directed scan teaches the driver the name of a network whose own frames hide it.
+    if (ic->ic_wcl_scan_active && !AirportWCL::zeroAddress(node->ni_bssid) &&
+        AirportWCL::sameSsid(node->ni_essid, node->ni_esslen, ic->ic_wcl_scan_ssid, ic->ic_wcl_scan_ssid_length) &&
+        AirportWCL::hidesSsid(ies, length)) {
+        memcpy(wclHiddenSsid, ic->ic_wcl_scan_ssid, ic->ic_wcl_scan_ssid_length);
+        wclHiddenSsidLength = ic->ic_wcl_scan_ssid_length;
+        memcpy(wclHiddenBssid, node->ni_bssid, sizeof(wclHiddenBssid));
+        wclHasHiddenSsid = true;
+    }
+    if (scanPending && AirportWCL::scanChannelSelected(ic->ic_wcl_scan_channels, ic->ic_wcl_scan_restricted, channel))
+        keepWCLScanResult(metadata, messageSize);
     instance->postMessage(this, AirportWCL::ScanResult, metadata, messageSize, true);
     IOFree(metadata, size);
+}
+
+void AirportItlwmSkywalkInterface::keepWCLScanResult(const AirportWCL::BeaconMetadata *metadata, size_t size)
+{
+    unsigned i;
+    for (i = 0; i < wclScanResultCount; i++)
+        if (wclScanResults[i].channel == metadata->channel && !memcmp(wclScanResults[i].bssid, metadata->bssid, 6))
+            break;
+    if (i == kWCLScanResultCopies)
+        return;
+    void *data = IOMalloc(size);
+    if (!data)
+        return;
+    memcpy(data, metadata, size);
+    if (i < wclScanResultCount)
+        IOFree(wclScanResults[i].data, wclScanResults[i].size);
+    else
+        wclScanResultCount++;
+    memcpy(wclScanResults[i].bssid, metadata->bssid, 6);
+    wclScanResults[i].channel = uint8_t(metadata->channel);
+    wclScanResults[i].size = uint32_t(size);
+    wclScanResults[i].data = data;
+}
+
+void AirportItlwmSkywalkInterface::clearWCLScanResults()
+{
+    for (unsigned i = 0; i < wclScanResultCount; i++)
+        IOFree(wclScanResults[i].data, wclScanResults[i].size);
+    bzero(wclScanResults, sizeof(wclScanResults));
+    wclScanResultCount = 0;
 }
 
 void AirportItlwmSkywalkInterface::clearWCLPMKSA()
@@ -357,6 +472,8 @@ void AirportItlwmSkywalkInterface::clearWCLPMKSA()
 
 IOReturn AirportItlwmSkywalkInterface::setCLEAR_PMKSA_CACHE(void *)
 {
+    if (!canUseCommandGate())
+        return kIOReturnNotReady;
     return _fCommandGate->runAction(wclCommand, this, reinterpret_cast<void *>(11));
 }
 
@@ -521,6 +638,7 @@ IOReturn AirportItlwmSkywalkInterface::startWCLJoin(AirportWCL::JoinRequest &joi
     wclBssValid = false;
     joinPending = true;
     assocNotified = firstBeaconNotified = portAuthorized = false;
+    wclFirstBeaconHeld = false;
     wclAssociatedBeacons = 0;
     bzero(wclBeaconInfo, sizeof(wclBeaconInfo));
     disassocIsVoluntary = false;
@@ -601,6 +719,11 @@ IOReturn AirportItlwmSkywalkInterface::leaveWCLNetwork()
     wclBssValid = false;
     disassocIsVoluntary = true;
     ic->ic_deauth_reason = IEEE80211_REASON_AUTH_LEAVE;
+    // Tell the AP we're leaving, as setDISASSOCIATE (the non-WCL path) does. net80211's RUN -> SCAN is its
+    // beacon-miss transition and sends nothing, so the AP kept this Mac associated: the next join's
+    // authentication was answered with a disassociation and that attempt failed after 10 s.
+    if (ic->ic_state > IEEE80211_S_AUTH && ic->ic_bss != NULL)
+        IEEE80211_SEND_MGMT(ic, ic->ic_bss, IEEE80211_FC0_SUBTYPE_DEAUTH, IEEE80211_REASON_AUTH_LEAVE);
     if (ic->ic_state > IEEE80211_S_SCAN)
         ieee80211_new_state(ic, IEEE80211_S_SCAN, -1);
     ieee80211_disable_rsn(ic);
@@ -626,6 +749,20 @@ void AirportItlwmSkywalkInterface::handleWCLLink(bool up)
     if (wclStopping)
         return;
     portAuthorized = up;
+    // Report the link status that was held back until the four-way handshake was done.
+    if (up && wclFirstBeaconHeld) {
+        wclFirstBeaconHeld = false;
+        firstBeaconNotified = true;
+        AirportWCL::LinkStatusEvent link = {};
+        memcpy(link.bssid, joinBSSID, sizeof(link.bssid));
+        link.up = 1;
+        link.reason = 255;
+        wclLinkIndicated = true;
+        instance->postMessage(this, AirportWCL::LinkStatus, &link, sizeof(link), true);
+        AirportWCL::FirstBeaconEvent beacon = {};
+        memcpy(beacon.peer.bssid, joinBSSID, 6);
+        instance->postMessage(this, AirportWCL::FirstBeacon, &beacon, sizeof(beacon), true);
+    }
     if (!up && wclLinkIndicated) {
         AirportWCL::LinkStatusEvent event = {};
         memcpy(event.bssid, joinBSSID, sizeof(event.bssid));
@@ -733,6 +870,11 @@ void AirportItlwmSkywalkInterface::handleWCLEvent(int code, void *data)
                     AirportWCL::LqmBeaconUpdate update;
                     if (AirportWCL::makeBeaconUpdate(
                             wclLqmBeacons - wclLqmReportedBeacons, update)) {
+                        apple80211_rssi_data rssi = {};
+                        if (getRSSI(&rssi) == kIOReturnSuccess) {
+                            int32_t noise = fHalService->getDriverInfo()->getBSSNoise();
+                            AirportWCL::setBeaconRadio(update, rssi.aggregate_rssi, noise > 0 ? -noise : noise);
+                        }
                         instance->postMessage(this, AirportWCL::LqmUpdate,
                             &update, sizeof(update), true);
                         wclLqmReportedBeacons = wclLqmBeacons;
@@ -750,6 +892,13 @@ void AirportItlwmSkywalkInterface::handleWCLEvent(int code, void *data)
                 memcpy(event.peer.bssid, joinBSSID, 6);
                 if (!wclBssValid)
                     break;
+                // IO80211 sometimes leaves a personal network at once when it sees the link up before the
+                // four-way handshake is done, so wait for the port (handleWCLLink). An 802.1X network needs the
+                // link status first: only then do the BSSID and SSID reach its supplicant.
+                if (!portAuthorized && !ic->ic_wcl_enterprise) {
+                    wclFirstBeaconHeld = true;
+                    break;
+                }
                 firstBeaconNotified = true;
                 AirportWCL::LinkStatusEvent link = {};
                 memcpy(link.bssid, joinBSSID, sizeof(link.bssid));
@@ -841,6 +990,8 @@ IOReturn AirportItlwmSkywalkInterface::getWCL_BSS_INFO(apple80211_beacon_msg *da
 {
     if (!data)
         return kIOReturnBadArgument;
+    if (!canUseCommandGate())
+        return kIOReturnNotReady;
     return _fCommandGate->runAction(wclCommand, this, reinterpret_cast<void *>(5), data);
 }
 
@@ -848,13 +999,17 @@ IOReturn AirportItlwmSkywalkInterface::getWCL_EXTENDED_BSS_INFO(apple80211_exten
 {
     if (!data)
         return kIOReturnBadArgument;
+    if (!canUseCommandGate())
+        return kIOReturnNotReady;
     return _fCommandGate->runAction(wclCommand, this, reinterpret_cast<void *>(6), data);
 }
 
 IOReturn AirportItlwmSkywalkInterface::copyWCLExtendedBss(void *data)
 {
     ieee80211com *ic = fHalService->get80211Controller();
-    if (!data || !ic->ic_bss || ic->ic_state != IEEE80211_S_RUN)
+    // WCL can ask for this before the four-way handshake has put net80211 in RUN, and leaves the network when
+    // it fails ("Update Bss fail"). The joined node has its rates from ASSOC on.
+    if (!data || !ic->ic_bss || (ic->ic_state != IEEE80211_S_RUN && ic->ic_state != IEEE80211_S_ASSOC))
         return kIOReturnNotReady;
     static_assert(sizeof(apple80211_rate_set_data) == 0xbc, "Extended BSS rates size");
     static_assert(sizeof(apple80211_mcs_index_set_data) == 0x10, "Extended BSS MCS size");
@@ -864,12 +1019,18 @@ IOReturn AirportItlwmSkywalkInterface::copyWCLExtendedBss(void *data)
 #else
     bzero(bytes, 0x214);
 #endif
-    IOReturn status = getRATE_SET(reinterpret_cast<apple80211_rate_set_data *>(bytes));
-    if (status)
-        return status;
-    status = getMCS_INDEX_SET(reinterpret_cast<apple80211_mcs_index_set_data *>(bytes + 0xbc));
-    if (status)
-        return status;
+    auto *rates = reinterpret_cast<apple80211_rate_set_data *>(bytes);
+    const size_t rateCount = min(size_t(ic->ic_bss->ni_rates.rs_nrates), ARRAY_SIZE(rates->rates));
+    rates->version = APPLE80211_VERSION;
+    rates->num_rates = rateCount;
+    for (size_t i = 0; i < rateCount; ++i) {
+        rates->rates[i].version = APPLE80211_VERSION;
+        rates->rates[i].rate = ic->ic_bss->ni_rates.rs_rates[i];
+    }
+    auto *mcs = reinterpret_cast<apple80211_mcs_index_set_data *>(bytes + 0xbc);
+    mcs->version = APPLE80211_VERSION;
+    memcpy(mcs->mcs_set_map, ic->ic_bss->ni_rxmcs,
+           min(sizeof(ic->ic_bss->ni_rxmcs), sizeof(mcs->mcs_set_map)));
     apple80211_vht_mcs_index_set_data vht = {};
     vht.version = APPLE80211_VERSION;
     vht.mcs_map = 0xffff;
@@ -948,7 +1109,7 @@ IOReturn AirportItlwmSkywalkInterface::getCHANNELS_INFO(apple80211_channels_info
 {
     if (!data)
         return kIOReturnBadArgument;
-    if (!_fCommandGate)
+    if (!canUseCommandGate())
         return kIOReturnNotReady;
     return _fCommandGate->runAction(wclCommand, this, reinterpret_cast<void *>(13), data);
 }
@@ -978,7 +1139,7 @@ IOReturn AirportItlwmSkywalkInterface::getWCL_TRAFFIC_COUNTERS(apple80211_wcl_tr
 {
     if (!data)
         return kIOReturnBadArgument;
-    if (!_fCommandGate)
+    if (!canUseCommandGate())
         return kIOReturnNotReady;
     return _fCommandGate->runAction(wclCommand, this, reinterpret_cast<void *>(14), data);
 }
@@ -998,7 +1159,7 @@ IOReturn AirportItlwmSkywalkInterface::setWCL_SET_SCAN_HOME_AWAY_TIME(scanHomeAn
 {
     if (!data)
         return kIOReturnBadArgument;
-    if (!_fCommandGate)
+    if (!canUseCommandGate())
         return kIOReturnNotReady;
     return _fCommandGate->runAction(wclCommand, this, reinterpret_cast<void *>(15), data);
 }
@@ -1007,7 +1168,7 @@ IOReturn AirportItlwmSkywalkInterface::setWCL_SET_SCAN_HOME_AWAY_TIME(scanHomeAn
 #ifdef AIRPORT_WCL
 IOReturn AirportItlwmSkywalkInterface::getBEACON_INFO(apple80211_beacon_info_t *data)
 {
-    if (!_fCommandGate || !data)
+    if (!data || !canUseCommandGate())
         return kIOReturnNotReady;
     return _fCommandGate->runAction(wclCommand, this, reinterpret_cast<void *>(7), data);
 }

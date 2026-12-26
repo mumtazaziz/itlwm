@@ -1351,11 +1351,20 @@ ieee80211_get_probe_req(struct ieee80211com *ic, struct ieee80211_node *ni)
 {
 	const struct ieee80211_rateset *rs =
 	    &ic->ic_sup_rates[ieee80211_chan2mode(ic, ni->ni_chan)];
+	/* A hidden network only answers a probe that carries its name: a directed scan has its own. */
+	const u_int8_t *essid = ic->ic_des_essid;
+	int esslen = ic->ic_des_esslen;
+#ifdef AIRPORT_WCL
+	if (ic->ic_wcl_scan_active && ic->ic_wcl_scan_ssid_length) {
+		essid = ic->ic_wcl_scan_ssid;
+		esslen = ic->ic_wcl_scan_ssid_length;
+	}
+#endif
 	mbuf_t m;
 	u_int8_t *frm;
 
 	m = ieee80211_getmgmt(MBUF_DONTWAIT, MT_DATA,
-	    2 + ic->ic_des_esslen +
+	    2 + esslen +
 	    2 + min(rs->rs_nrates, IEEE80211_RATE_SIZE) +
 	    ((rs->rs_nrates > IEEE80211_RATE_SIZE) ?
 		2 + rs->rs_nrates - IEEE80211_RATE_SIZE : 0) +
@@ -1365,7 +1374,7 @@ ieee80211_get_probe_req(struct ieee80211com *ic, struct ieee80211_node *ni)
 		return NULL;
 
 	frm = mtod(m, u_int8_t *);
-	frm = ieee80211_add_ssid(frm, ic->ic_des_essid, ic->ic_des_esslen);
+	frm = ieee80211_add_ssid(frm, essid, esslen);
 	frm = ieee80211_add_rates(frm, rs);
 	if (rs->rs_nrates > IEEE80211_RATE_SIZE)
 		frm = ieee80211_add_xrates(frm, rs);
