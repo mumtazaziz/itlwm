@@ -1504,7 +1504,9 @@ iwm_rx_tx_cmd(struct iwm_softc *sc, struct iwm_rx_packet *pkt,
     struct iwm_tx_data *txd;
     struct iwm_tx_resp *tx_resp = (struct iwm_tx_resp *)pkt->data;
     uint32_t ssn;
-    uint32_t len = iwm_rx_packet_len(pkt);
+    // The payload only: iwm_rx_packet_len also counts the 4-byte command header, which let the checks
+    // below pass a response 4 bytes short of what is read (audit HL05, IWM half).
+    uint32_t len = iwm_rx_packet_payload_len(pkt);
     struct iwm_tx_ba *tid_data;
     
     bus_dmamap_sync(sc->sc_dmat, data->map, 0, IWM_RBUF_SIZE,
@@ -2310,6 +2312,10 @@ iwm_auth(struct iwm_softc *sc)
     int generation = sc->sc_generation, err;
     
     splassert(IPL_NET);
+    
+    // As in iwx_auth: the new access point's sequence numbers start fresh, and 0 is a valid one.
+    memset(in->dup_data.last_seq, 0xff, sizeof(in->dup_data.last_seq));
+    memset(in->dup_data.last_sub_frame, 0, sizeof(in->dup_data.last_sub_frame));
     
     in->in_ni.ni_chw = IEEE80211_CHAN_WIDTH_20_NOHT;
     in->in_ni.ni_flags &= ~(IEEE80211_NODE_HT |
