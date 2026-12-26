@@ -41,16 +41,16 @@ xcodebuild -project itlwm.xcodeproj -scheme AirportItlwm-Sequoia \
 ```
 
 Use this kext only on Darwin 24.2.0–24.99.99. Keep the Tahoe kext restricted to
-Darwin 25.x when both systems share an OpenCore configuration. HE remains opt-in
-with `itlwm_he=1`, and the Tahoe feature limitations below also apply to Sequoia.
+Darwin 25.x when both systems share an OpenCore configuration. HE is on by
+default (`itlwm_he=0` turns it off), and the Tahoe feature limitations below also apply to Sequoia.
 
 ## AirportItlwm on macOS 26
 
 This fork supports macOS Tahoe 26.x (x86_64) through the native Wi-Fi interface,
 including scanning, connecting, network switching, and private Wi-Fi addresses.
 
-- **Wi-Fi 6 (802.11ax / HE) is disabled by default.**
-  Add `itlwm_he=1` to enable it on supported adapters.
+- **Wi-Fi 6 (802.11ax / HE) is enabled by default on supported adapters.**
+  Add `itlwm_he=0` to disable it. Tested on an AX201 only.
 - WPA2-Personal and WPA2/WPA3 transition networks with optional PMF are supported.
   WPA3-only, mandatory PMF, AWDL / AirDrop, and MLO are not supported.
 - Device support follows the upstream hardware table; Tahoe compatibility still
