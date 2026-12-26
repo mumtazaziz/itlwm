@@ -600,6 +600,13 @@ struct iwx_softc {
     pci_intr_handle_t ih;
 
 	struct task		init_task; /* NB: not reference-counted */
+	CTimeout	*init_retry_to;	/* starts init_task again after a failed start */
+	int		sc_init_retries;
+	int		sc_late_answers;
+#define IWX_INIT_RETRIES	5
+#define IWX_INIT_RETRY_SECONDS	5
+#define IWX_LATE_WAITS		5
+#define IWX_LATE_WAIT_MS	100
 //	struct refcnt		task_refs;
 	struct task newstate_task;
 	enum ieee80211_state	ns_nstate;

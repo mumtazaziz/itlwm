@@ -311,10 +311,11 @@ IOReturn AirportItlwmSkywalkInterface::beginWCLScan(apple80211ScanRequest *reque
     scanPending = true;
     scanCompleted = false;
     clearWCLScanResults();
-    // The pass already under way may have gone past channels the new request needs: it completes on the next.
-    scanSkipCompletion = ic->ic_state == IEEE80211_S_SCAN &&
-        (preempt || (scan.type != 2 && scan.ssidLength != 0) ||
-         ic->ic_wcl_scan_ssid_length != 0 || ic->ic_des_esslen != 0);
+    // While no network is joined, one pass follows another. The pass already under way may have gone past
+    // channels the new request needs, so the request completes on the next one. Otherwise the results from
+    // those channels are older than the request, and auto-join drops them: after a wake it saw the home network
+    // on every try and still waited for a try that happened to start with a pass.
+    scanSkipCompletion = ic->ic_state == IEEE80211_S_SCAN;
     ic->ic_wcl_scan_requested = true;
     ic->ic_wcl_scan_active = scan.type != 2;
     ic->ic_wcl_scan_ssid_length = scan.type == 2 ? 0 : scan.ssidLength;
