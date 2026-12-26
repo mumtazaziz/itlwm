@@ -373,8 +373,10 @@ bool AirportItlwm::start(IOService *provider)
         fHalService->get80211Controller()->ic_userflags |= IEEE80211_F_NOHT40;
 
 #ifdef AIRPORT_WCL
-    int he_enabled = 0;
-    if (PE_parse_boot_argn("itlwm_he", &he_enabled, sizeof(he_enabled)) && he_enabled == 1)
+    // Wi-Fi 6 is on unless itlwm_he=0. A missing argument leaves the value as it is.
+    int he_enabled = 1;
+    PE_parse_boot_argn("itlwm_he", &he_enabled, sizeof(he_enabled));
+    if (he_enabled != 0)
         fHalService->get80211Controller()->ic_userflags |= IEEE80211_F_HEON;
 #endif
 
