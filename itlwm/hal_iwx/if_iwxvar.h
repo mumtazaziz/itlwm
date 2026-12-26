@@ -607,6 +607,7 @@ struct iwx_softc {
 #define IWX_INIT_RETRY_SECONDS	5
 #define IWX_LATE_WAITS		5
 #define IWX_LATE_WAIT_MS	100
+	CTimeout		*sc_rfkill_timer; /* polls a pressed RF-kill switch */
 //	struct refcnt		task_refs;
 	struct task newstate_task;
 	enum ieee80211_state	ns_nstate;
